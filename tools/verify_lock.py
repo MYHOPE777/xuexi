@@ -44,9 +44,14 @@ try:
         print(f"  __encrypted : {d.get('__encrypted')}")
         print(f"  算法        : {d.get('alg')}  /  {d.get('kdf')}  {d.get('iter')} 次")
         print(f"  密文长度    : {len(d.get('ct', ''))} 字符")
-        print(f"  能看出课程名: {'微客' in r.text}")
-        print(f"  能看出字幕  : {'拉流' in r.text}")
-        print(f"  能看出集标题: {'框架' in r.text}")
+        # 密文里不该出现任何中文（出现了说明没加密干净）
+        import re as _re
+        cn = _re.findall(r"[\u4e00-\u9fff]{2,}", r.text)
+        print(f"  密文里能读到的中文片段: {len(cn)} 段")
+        if cn:
+            print(f"    例如：{cn[:3]}")
+        else:
+            print("    没有，全是 base64 乱码 ✓")
     else:
         print("  取不到 data.enc")
 except Exception as e:
