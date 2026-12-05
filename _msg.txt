@@ -1,0 +1,20 @@
+加双击启动：Windows .bat + Mac .command
+
+放在仓库里的一份，跟 E:\璇玑学习\代码保存 里的是同一套。
+
+- 一键启动-Windows.bat   双击 → 调 _launcher.ps1
+                         故意写成纯 ASCII：中文在 .bat 里遇到换行符或
+                         代码页不对，cmd 会把行拼错，我实测过确实会崩
+- _launcher.ps1           真正的菜单（UTF-8 带 BOM，PS 5.1 才读得对）
+- 一键启动-Mac.command    bash，LF 换行
+
+菜单：学习页面 / 管理后台 / 环境体检 / 处理课程 / 打包 / 上传 / 改密码 / 装依赖
+
+启动脚本会自动读同目录的 keys.env，所以密钥只放一个文件，
+代码目录里不用再塞 cos.json。
+
+.gitattributes 补两条：
+  *.bat / *.cmd 强制 CRLF（LF 的 .bat 在 cmd 里会解析错）
+  *.command 强制 LF
+
+.gitignore 补 keys.env / *.env
