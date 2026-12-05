@@ -175,6 +175,18 @@ class Feishu:
         self.append(doc, [text_block("")])
         return n
 
+    # ── 登记表：一集一篇，记住写过的，下次更新同一篇而不是新建 ──
+    def ensure_doc(self, key, title, space_id, parent_token):
+        reg = load_registry()
+        hit = reg.get(key)
+        if hit and hit.get("doc"):
+            return hit["doc"], hit.get("node", ""), False
+        doc, node = self.create_wiki_doc(space_id, parent_token, title)
+        reg[key] = {"doc": doc, "node": node, "title": title,
+                    "at": time.strftime("%Y-%m-%d %H:%M")}
+        save_registry(reg)
+        return doc, node, True
+
     def create_wiki_doc(self, space_id, parent_token, title):
         j = self.call("POST", f"/wiki/v2/spaces/{space_id}/nodes",
                       json={"obj_type": "docx", "node_type": "origin",
@@ -186,6 +198,28 @@ class Feishu:
                 f"    多半是缺 wiki:wiki 写权限，或者应用不是这个知识库的管理员")
         node = j["data"]["node"]
         return node["obj_token"], node["node_token"]
+
+
+# ══════════════════════ 登记表（一集一篇，别重复建） ══════════════════════
+
+REGISTRY = os.path.join(HERE, "_飞书文档.json")
+
+
+def load_registry():
+    if not os.path.exists(REGISTRY):
+        return {}
+    try:
+        with open(REGISTRY, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_registry(reg):
+    tmp = REGISTRY + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(reg, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, REGISTRY)
 
 
 # ══════════════════════ markdown → 块 ══════════════════════
@@ -345,6 +379,7 @@ def main():
     ap.add_argument("--new-wiki", action="store_true",
                     help="新建一篇 wiki 页面来装，不写进原来那篇")
     ap.add_argument("--title", help="新建页面时的标题")
+    ap.add_argument("--key", help="登记表的键（默认用标题）。同键只建一篇")
     ap.add_argument("--replace", action="store_true",
                     help="先把目标文档清空再写（小心，不可撤销）")
     ap.add_argument("--dry", action="store_true", help="只生成本地 md，不推")
@@ -408,10 +443,18 @@ def main():
     if args.new_wiki:
         node = fs.wiki_node(env.get("FEISHU_WIKI_TOKEN", ""))
         title = args.title or default_title
-        doc, node_token = fs.create_wiki_doc(node["space_id"],
-                                             node["node_token"], title)
-        say(f"新建 wiki 页面：{title}", "✓")
+        key = args.key or title
+        doc, node_token, created = fs.ensure_doc(
+            key, title, node["space_id"], node["node_token"])
+        if created:
+            say(f"新建 wiki 页面：{title}", "✓")
+        else:
+            say(f"这篇以前建过，更新它：{title}", "▸")
         say(f"  {env.get('FEISHU_DOMAIN', '')}/wiki/{node_token}", "▸")
+        # 重建内容：先清空再写，免得重复叠加
+        n = fs.clear(doc)
+        if n:
+            say(f"清掉旧的 {n} 个块", "▸")
     else:
         target = args.doc or env.get("FEISHU_DOC_TOKEN", "")
         if not target:
