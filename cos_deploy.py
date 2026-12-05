@@ -73,25 +73,49 @@ TEMPLATE = {
 }
 
 
+ENV_FIELDS = {
+    "secret_id": "COS_SECRET_ID",
+    "secret_key": "COS_SECRET_KEY",
+    "bucket": "COS_BUCKET",
+    "region": "COS_REGION",
+    "domain": "COS_DOMAIN",
+}
+
+
 def load_config(require_creds=True):
-    if not os.path.exists(CONFIG_FILE):
+    """读 cos.json；某几项空着就用环境变量补上。
+
+    这样可以把密钥全放在一个 keys.env 里，不用再往代码目录塞一份。
+    环境变量只补空位，不会覆盖 cos.json 里填好的值。
+    """
+    exists = os.path.exists(CONFIG_FILE)
+    cfg = {}
+    if exists:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            cfg = json.load(f)
+
+    for field, env_name in ENV_FIELDS.items():
+        if not str(cfg.get(field, "")).strip():
+            v = os.environ.get(env_name, "").strip()
+            if v:
+                cfg[field] = v
+
+    if not exists and not str(cfg.get("secret_id", "")).strip():
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(TEMPLATE, f, ensure_ascii=False, indent=2)
         print()
         say(f"已生成配置模板：{CONFIG_FILE}", "★")
         say("去 https://console.cloud.tencent.com/cam/capi 拿 SecretId / SecretKey 填进去", "▸")
+        say("或者设环境变量 COS_SECRET_ID / COS_SECRET_KEY / COS_BUCKET / COS_REGION", "▸")
         say("然后重新运行本脚本", "▸")
         print()
         sys.exit(0)
-
-    with open(CONFIG_FILE, encoding="utf-8") as f:
-        cfg = json.load(f)
 
     need = ("secret_id", "secret_key", "bucket", "region") if require_creds \
         else ("bucket", "region")
     for k in need:
         if not str(cfg.get(k, "")).strip():
-            say(f"cos.json 里 {k} 还没填", "✗")
+            say(f"cos.json 里 {k} 还没填（环境变量 {ENV_FIELDS[k]} 也没设）", "✗")
             if k in ("secret_id", "secret_key"):
                 say("去 https://console.cloud.tencent.com/cam/capi 生成", "▸")
             sys.exit(1)

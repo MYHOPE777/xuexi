@@ -283,6 +283,14 @@ python cos_deploy.py --prune      # 顺便删掉云端多余文件
 
 会按文件类型自动设好缓存头 —— `sw.js` 和 `data.json` 设 `no-cache`，图片设长缓存。
 
+密钥可以填在 `cos.json` 里，也可以走环境变量（某几项空着就用环境变量补上）：
+
+```bash
+COS_SECRET_ID / COS_SECRET_KEY / COS_BUCKET / COS_REGION / COS_DOMAIN
+```
+
+把密钥全放一个 `keys.env` 里，比往代码目录塞 `cos.json` 更省心 —— 换机器、备份代码都不用带着密钥文件跑。
+
 ### 改密码
 
 **一条命令：**
