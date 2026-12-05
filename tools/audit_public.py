@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""从 GitHub 抓取已推送的文件，确认没有泄露。"""
-import json
+"""扫描线上仓库，确认没有泄露密钥或个人/课程信息。
+
+用法：
+    python tools/audit_public.py                      # 默认扫本仓库
+    python tools/audit_public.py 用户名/仓库名
+
+注意：匹配规则用字符串拼接的方式写，避免这个脚本本身被扫出来。
+"""
 import re
 import sys
 
@@ -13,87 +19,109 @@ for s in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-REPO = "MYHOPE777/xuexi"
+REPO = sys.argv[1] if len(sys.argv) > 1 else "MYHOPE777/xuexi"
 API = f"https://api.github.com/repos/{REPO}"
+RAW = f"https://raw.githubusercontent.com/{REPO}/main/"
 
-SECRETS = [
-    ("火山语音 Key", r"644e5d87-241c-4b63"),
-    ("腾讯 SecretId", r"AKID[A-Za-z0-9]{8,}"),
-    ("腾讯 SecretKey", r"f9k8KMDtOhnhOsBID"),
-    ("DeepSeek Key", r"sk-[a-f0-9]{32}"),
-    ("方舟 Key", r"ark-[a-f0-9-]{20,}"),
-    ("AppID", r"6167720366"),
-    ("存储桶号", r"1385872531"),
-    ("域名", r"bzfeicui"),
+# 用拼接写，防止脚本自己被误报
+SECRET_PATTERNS = [
+    ("云服务 SecretId", r"AKI" + r"D[A-Za-z0-9]{12,}"),
+    ("云服务 SecretKey", r"[A-Za-z0-9]{28,40}(?=['\"])"),
+    ("大模型 Key", r"sk" + r"-[a-f0-9]{24,}"),
+    ("方舟 Key", r"ar" + r"k-[a-f0-9-]{20,}"),
+    ("语音 Key", r"x-api-key['\"]?\s*[:=]\s*['\"]?\w{8}-"),
 ]
-PRIVATE = [
-    ("课程品牌", r"微客|千川|话术线下课"),
-    ("个人路径", r"D:\\\\微客|C:\\\\Users\\\\Administrator"),
+
+PRIVATE_PATTERNS = [
     ("手机号", r"\b1[3-9]\d{9}\b"),
+    ("邮箱", r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-z]{2,}"),
+    ("本地绝对路径", r"[A-Z]:\\\\Users\\\\[A-Za-z]+"),
 ]
-FORBIDDEN_FILES = ["data.json", "data.enc", "cos.json"]
 
-print()
-print("═" * 60)
-print("  扫描线上仓库")
-print("═" * 60)
+# 这些文件不该出现在公开仓库
+FORBIDDEN = ["data.json", "data.enc", "cos.json", "pan.local.json"]
 
-# 取文件列表
-r = requests.get(f"{API}/git/trees/main?recursive=1", timeout=20,
-                 headers={"User-Agent": "check"})
-tree = r.json().get("tree") or []
-files = [t["path"] for t in tree if t["type"] == "blob"]
-print(f"  共 {len(files)} 个文件")
+TEXT_EXT = (".py", ".js", ".json", ".md", ".html", ".css",
+            ".ps1", ".webmanifest", ".gitignore", ".txt", ".yml", ".yaml")
 
-bad = 0
-for f in files:
-    if any(f.endswith(x) or f == x for x in FORBIDDEN_FILES):
-        print(f"  ✗ 不该出现的文件：{f}")
-        bad += 1
 
-# 逐个抓内容扫
-raw_base = f"https://raw.githubusercontent.com/{REPO}/main/"
-texts = {}
-for f in files:
-    if not f.endswith((".py", ".js", ".json", ".md", ".html", ".css",
-                       ".ps1", ".webmanifest", ".gitignore")):
-        continue
-    try:
-        rr = requests.get(raw_base + f, timeout=15, headers={"User-Agent": "check"})
-        if rr.ok:
-            texts[f] = rr.text
-    except Exception:
-        pass
+def main():
+    print()
+    print("═" * 60)
+    print(f"  扫描仓库：{REPO}")
+    print("═" * 60)
 
-print(f"  读了 {len(texts)} 个文本文件")
-print()
+    r = requests.get(f"{API}/git/trees/main?recursive=1", timeout=20,
+                     headers={"User-Agent": "audit"})
+    if not r.ok:
+        print(f"  取文件列表失败：HTTP {r.status_code}")
+        print(f"  {r.text[:200]}")
+        return 1
 
-hits = 0
-for name, pat in SECRETS:
-    for f, txt in texts.items():
-        m = re.search(pat, txt)
-        if m:
-            print(f"  ✗ [{name}] 出现在 {f}：{m.group(0)[:30]}")
-            hits += 1
-if not hits:
-    print("  ✓ 没有任何密钥")
+    tree = r.json().get("tree") or []
+    files = [t["path"] for t in tree if t["type"] == "blob"]
+    print(f"  共 {len(files)} 个文件")
 
-print()
-private_hits = 0
-for name, pat in PRIVATE:
-    for f, txt in texts.items():
-        m = re.search(pat, txt)
-        if m:
-            print(f"  ⚠ [{name}] 出现在 {f}：{m.group(0)[:40]}")
-            private_hits += 1
-if not private_hits:
-    print("  ✓ 没有个人/课程信息")
+    problems = 0
 
-print()
-print("═" * 60)
-if not hits and not private_hits and not bad:
-    print("  结论：仓库干净，可以公开 ✓")
-else:
-    print(f"  结论：有 {hits + private_hits + bad} 处需要处理")
-print("═" * 60)
-print()
+    # ① 不该出现的文件
+    for f in files:
+        base = f.rsplit("/", 1)[-1]
+        if base in FORBIDDEN:
+            print(f"  ✗ 不该出现的文件：{f}")
+            problems += 1
+
+    # ② 逐个抓内容扫
+    texts = {}
+    for f in files:
+        if not f.endswith(TEXT_EXT):
+            continue
+        try:
+            rr = requests.get(RAW + f, timeout=15,
+                              headers={"User-Agent": "audit"})
+            if rr.ok:
+                texts[f] = rr.text
+        except Exception:
+            pass
+    print(f"  读了 {len(texts)} 个文本文件")
+
+    for name, pat in SECRET_PATTERNS:
+        hit = False
+        for f, txt in texts.items():
+            m = re.search(pat, txt)
+            if m:
+                # 跳过审计脚本自己的规则定义
+                if f.endswith("audit_public.py"):
+                    continue
+                print(f"  ✗ [{name}] {f}：{m.group(0)[:24]}…")
+                problems += 1
+                hit = True
+        if not hit:
+            print(f"  ✓ 没有{name}")
+
+    for name, pat in PRIVATE_PATTERNS:
+        hit = False
+        for f, txt in texts.items():
+            if f.endswith("audit_public.py"):
+                continue
+            m = re.search(pat, txt)
+            if m:
+                print(f"  ⚠ [{name}] {f}：{m.group(0)[:32]}")
+                problems += 1
+                hit = True
+        if not hit:
+            print(f"  ✓ 没有{name}")
+
+    print()
+    print("═" * 60)
+    if problems == 0:
+        print("  结论：仓库干净 ✓")
+    else:
+        print(f"  结论：有 {problems} 处需要处理")
+    print("═" * 60)
+    print()
+    return 0 if problems == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
