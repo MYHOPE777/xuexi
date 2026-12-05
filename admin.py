@@ -397,6 +397,9 @@ class Handler(BaseHTTPRequestHandler):
             cmd.append("--transcribe")
             asr = body.get("asr") or "cloud"
             cmd += ["--asr", asr]
+            tier = (body.get("tier") or "").strip()
+            if tier in ("flash", "standard"):
+                cmd += ["--asr-tier", tier]
             if body.get("overwrite"):
                 cmd.append("--overwrite-srt")
         if "summarize" in steps:

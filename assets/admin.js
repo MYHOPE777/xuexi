@@ -550,7 +550,8 @@
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ steps, ...(extra || {}) }),
       });
-      showJob(j.job, steps.join(' + '));
+      const tag = extra?.tier === 'standard' ? '（标准版）' : '';
+      showJob(j.job, steps.join(' + ') + tag);
     } catch (e) { toast('启动失败：' + e.message); }
   }
 
@@ -582,8 +583,10 @@
     if (act === 'process-all') {
       return process(['convert', 'transcribe', 'summarize'], { asr: 'cloud' });
     }
-    if (act === 'process-new') {
-      return process(['convert', 'transcribe', 'summarize'], { asr: 'cloud' });
+    if (act === 'process-all-std') {
+      if (!confirm('标准版要配好阿里云 OSS（临时中转音频）。\n确定用标准版处理全部？')) return;
+      return process(['convert', 'transcribe', 'summarize'],
+                     { asr: 'cloud', tier: 'standard' });
     }
     if (act === 'proofread') {
       return process(['proofread', 'summarize'], {});

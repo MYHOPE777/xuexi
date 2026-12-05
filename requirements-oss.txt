@@ -1,0 +1,9 @@
+# ══════════════════════════════════════════
+#  阿里云 OSS —— 标准版语音识别要用
+#  pip install -r requirements-oss.txt
+#
+#  只用来放临时音频，识别完立刻删掉
+#  需要：OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET / OSS_BUCKET / OSS_ENDPOINT
+# ══════════════════════════════════════════
+
+oss2>=2.18.0

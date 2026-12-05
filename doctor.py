@@ -111,7 +111,8 @@ section("Python 包")
 PKGS = [
     ("requests",      "requests",       "核心",     "pip install requests"),
     ("cryptography",  "cryptography",   "加密打包", "pip install cryptography"),
-    ("faster_whisper", "faster-whisper", "本地识别", "pip install -r requirements-asr.txt"),
+    ("oss2",          "oss2",           "标准版中转", "pip install -r requirements-oss.txt"),
+    ("faster_whisper", "faster-whisper", "本地识别（可选）", "pip install -r requirements-asr.txt"),
     ("qcloud_cos",    "cos-python-sdk-v5", "COS 部署", "pip install -r requirements-cos.txt"),
 ]
 
@@ -156,9 +157,14 @@ ENVS = [
     ("ASR_API_KEY",   "云端语音识别", False),
     ("ASR_APP_ID",    "旧版语音鉴权（可选）", False),
     ("ASR_PROVIDER",  "语音服务商", False),
+    ("ASR_TIER",      "火山版本 flash/standard", False),
     ("LLM_API_KEY",   "大模型（生成总结）", False),
     ("LLM_BASE_URL",  "大模型接口地址", False),
     ("LLM_MODEL",     "大模型名字", False),
+    ("OSS_ACCESS_KEY_ID",     "阿里云 OSS（标准版要用）", False),
+    ("OSS_ACCESS_KEY_SECRET", "阿里云 OSS 密钥", False),
+    ("OSS_BUCKET",            "OSS 桶名", False),
+    ("OSS_ENDPOINT",          "OSS 地域地址", False),
 ]
 
 for k, why, must in ENVS:
@@ -173,9 +179,10 @@ for k, why, must in ENVS:
 
 print()
 print("  说明：")
-print("    · 用云端识别 → 要 ASR_API_KEY")
-print("    · 用本地识别 → 不用任何 key，加 --asr local")
-print("    · 要 AI 总结 → 要 LLM_API_KEY")
+print("    · 默认走云端识别 → 要 ASR_API_KEY")
+print("    · 云端分两个版本：")
+print("        ASR_TIER=flash      极速版，同步快，稍贵（默认）")
+print("        ASR_TIER=standard   标准版，异步便宜，但要配 OSS 做中转")
 if IS_MAC:
     print("    · 设置方法：echo 'export ASR_API_KEY=\"xxx\"' >> ~/.zshrc && source ~/.zshrc")
 else:

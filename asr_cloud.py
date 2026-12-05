@@ -82,6 +82,24 @@ def asr_config() -> dict:
     preset = PROVIDERS.get(provider, PROVIDERS["custom"])
     base = os.environ.get("ASR_BASE_URL") or preset["base"]
     model = os.environ.get("ASR_MODEL") or preset["model"]
+
+    # 火山有两个版本：
+    #   flash    极速版，同步，音频 base64 直接塞请求里（默认）
+    #   standard 标准版，异步，要一个公网 URL，便宜一半左右
+    #
+    # 优先看 ASR_TIER；没设才看 ASR_RESOURCE_ID；都没设就是极速版。
+    tier = os.environ.get("ASR_TIER", "").strip().lower()
+    rid = os.environ.get("ASR_RESOURCE_ID", "").strip()
+
+    if tier in ("flash", "standard"):
+        # 版本明确指定了，资源 ID 跟着它走
+        rid = "volc.bigasr.auc" if tier == "standard" else "volc.bigasr.auc_turbo"
+    elif rid:
+        # 只给了资源 ID，反推版本
+        tier = "standard" if rid == "volc.bigasr.auc" else "flash"
+    else:
+        tier, rid = "flash", "volc.bigasr.auc_turbo"
+
     return {
         "provider": provider,
         "label": preset["label"],
@@ -90,8 +108,9 @@ def asr_config() -> dict:
         "model": model,
         "key": os.environ.get("ASR_API_KEY", "").strip(),
         "app_id": os.environ.get("ASR_APP_ID", "").strip(),
-        "resource_id": os.environ.get("ASR_RESOURCE_ID", "volc.bigasr.auc_turbo"),
-        "timeout": int(os.environ.get("ASR_TIMEOUT", "300")),
+        "resource_id": rid,
+        "tier": tier,
+        "timeout": int(os.environ.get("ASR_TIMEOUT", "600")),
         "workers": int(os.environ.get("ASR_WORKERS", "3")),
     }
 
@@ -354,6 +373,271 @@ def plan_fixed_chunks(dur: float, seg: float = 480.0) -> list:
     return out
 
 
+# ══════════════════════ 阿里云 OSS（给标准版做中转链接）══════════════════════
+#
+#  标准版接口不吃 base64，它要一个「公网的音频地址」，自己跑去下载。
+#  所以先把音频传到阿里云 OSS，生成一个 1 小时有效的签名 URL 给它。
+#  识别完立刻删掉，OSS 上不留东西。
+
+def oss_config() -> dict:
+    return {
+        "key_id":     os.environ.get("OSS_ACCESS_KEY_ID", "").strip(),
+        "key_secret": os.environ.get("OSS_ACCESS_KEY_SECRET", "").strip(),
+        "bucket":     os.environ.get("OSS_BUCKET", "").strip(),
+        "endpoint":   os.environ.get("OSS_ENDPOINT", "oss-cn-hangzhou.aliyuncs.com").strip(),
+        "prefix":     os.environ.get("OSS_PREFIX", "course-asr/").strip(),
+        "expire":     int(os.environ.get("OSS_URL_EXPIRE", "3600")),
+    }
+
+
+def oss_ready(cfg: dict | None = None) -> tuple:
+    """返回 (能不能用, 缺什么)。"""
+    try:
+        import oss2  # noqa: F401
+    except ImportError:
+        return False, "没装 oss2：pip install -r requirements-oss.txt"
+    o = cfg or oss_config()
+    miss = [k for k, v in (("OSS_ACCESS_KEY_ID", o["key_id"]),
+                           ("OSS_ACCESS_KEY_SECRET", o["key_secret"]),
+                           ("OSS_BUCKET", o["bucket"])) if not v]
+    if miss:
+        return False, "缺环境变量：" + "、".join(miss)
+    return True, ""
+
+
+def oss_put(local_path: str, o: dict) -> tuple:
+    """上传一个文件到 OSS，返回 (签名 URL, 对象 key)。"""
+    import uuid
+
+    import oss2
+
+    auth = oss2.Auth(o["key_id"], o["key_secret"])
+    ep = o["endpoint"]
+    if not ep.startswith("http"):
+        ep = "https://" + ep
+    bucket = oss2.Bucket(auth, ep, o["bucket"])
+
+    ext = os.path.splitext(local_path)[1].lower() or ".wav"
+    key = o["prefix"] + uuid.uuid4().hex + ext
+
+    bucket.put_object_from_file(key, local_path)
+    url = bucket.sign_url("GET", key, o["expire"], slash_safe=True)
+    if url.startswith("http://"):
+        url = "https://" + url[len("http://"):]
+    return url, key
+
+
+def oss_delete(key: str, o: dict):
+    """删掉 OSS 上的临时文件。失败也不影响主流程。"""
+    try:
+        import oss2
+        auth = oss2.Auth(o["key_id"], o["key_secret"])
+        ep = o["endpoint"]
+        if not ep.startswith("http"):
+            ep = "https://" + ep
+        oss2.Bucket(auth, ep, o["bucket"]).delete_object(key)
+        return True
+    except Exception:
+        return False
+
+
+def extract_audio_mp3(video: str, out_mp3: str, bitrate: str = "64k") -> bool:
+    """抽成 mp3 —— 比 wav 小 8 倍左右，上传 OSS 快很多，识别质量没区别。"""
+    cmd = [
+        "ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+        "-i", video, "-vn",
+        "-ac", "1", "-ar", "16000",
+        "-c:a", "libmp3lame", "-b:a", bitrate,
+        out_mp3,
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=1800)
+        return r.returncode == 0 and os.path.exists(out_mp3) \
+            and os.path.getsize(out_mp3) > 1024
+    except Exception:
+        return False
+
+
+# ══════════════════════ 火山标准版（异步，要公网 URL）══════════════════════
+
+VOLC_WAIT = ("20000001", "20000002")   # 处理中 / 排队中
+VOLC_DONE = "20000000"
+
+
+def _volc_std_headers(cfg: dict, task_id: str | None = None) -> dict:
+    import uuid
+    h = {
+        "Content-Type": "application/json",
+        "X-Api-Resource-Id": "volc.bigasr.auc",     # 标准版固定这个
+        "X-Api-Request-Id": task_id or str(uuid.uuid4()),
+        "X-Api-Sequence": "-1",
+    }
+    if cfg.get("app_id"):
+        h["X-Api-App-Key"] = cfg["app_id"]
+        h["X-Api-Access-Key"] = cfg["key"]
+    else:
+        h["x-api-key"] = cfg["key"]
+    return h
+
+
+def _parse_volc_utts(res: dict, span_hint: float = 0.0) -> list:
+    """把火山的 utterances 转成 cues，自动判断毫秒还是秒。"""
+    utts = res.get("utterances") or []
+    raw_max = max((float(u.get("end_time") or 0) for u in utts), default=0)
+    per_ms = raw_max > max(1.0, span_hint) * 2 if span_hint else raw_max > 10000
+    scale = 0.001 if per_ms else 1.0
+
+    cues = []
+    for u in utts:
+        txt = (u.get("text") or "").strip()
+        if not txt:
+            continue
+        s = float(u.get("start_time") or 0) * scale
+        e = float(u.get("end_time") or 0) * scale
+        if e <= s:
+            e = s + 1.0
+        cues.append({"s": round(s, 2), "e": round(e, 2), "text": txt})
+    return cues
+
+
+def volc_submit(url: str, cfg: dict, audio_fmt: str = "mp3") -> str:
+    """提交一个公网音频地址，返回 task_id。"""
+    body = {
+        "user": {"uid": "course-player"},
+        "audio": {
+            "url": url,
+            "format": audio_fmt,
+            "codec": "raw",
+            "rate": 16000,
+            "bits": 16,
+            "channel": 1,
+        },
+        "request": {
+            "model_name": cfg["model"] or "bigmodel",
+            "show_utterances": True,
+            "enable_itn": True,
+            "enable_punc": True,
+            "enable_ddc": False,
+            "enable_speaker_info": False,
+            "enable_channel_split": False,
+            "vad_segment": False,
+        },
+    }
+    h = _volc_std_headers(cfg)
+    r = requests.post(VOLC_SUBMIT, headers=h, data=json.dumps(body),
+                      timeout=cfg.get("timeout", 300))
+
+    code = r.headers.get("X-Api-Status-Code", "")
+    msg = r.headers.get("X-Api-Message", "")
+    if r.status_code != 200 or (code and code != VOLC_DONE):
+        raise RuntimeError(f"提交失败 {code or r.status_code}: {msg or r.text[:200]}")
+
+    # task_id 就是这次请求的 ID
+    return r.headers.get("X-Api-Request-Id") or h["X-Api-Request-Id"]
+
+
+def volc_poll(task_id: str, cfg: dict, span_hint: float = 0.0,
+              max_wait: float = 3600) -> list:
+    """轮询直到识别完成，返回 cues。"""
+    t0 = time.time()
+    delay = 3.0
+    last = ""
+
+    while time.time() - t0 < max_wait:
+        time.sleep(delay)
+        delay = min(delay * 1.4, 15.0)      # 慢慢拉长间隔，别一直猛刷
+
+        h = _volc_std_headers(cfg, task_id)
+        try:
+            r = requests.post(VOLC_QUERY, headers=h, data="{}", timeout=60)
+        except Exception as ex:
+            last = f"查询异常：{ex}"
+            continue
+
+        code = r.headers.get("X-Api-Status-Code", "")
+        msg = r.headers.get("X-Api-Message", "")
+
+        if code in VOLC_WAIT or (not code and r.status_code == 200):
+            el = int(time.time() - t0)
+            sys.stdout.write(f"\r      等待识别… {el}s")
+            sys.stdout.flush()
+            continue
+
+        if code == VOLC_DONE:
+            print()
+            j = r.json()
+            res = j.get("result") or j
+            return _parse_volc_utts(res, span_hint)
+
+        last = f"{code} {msg}".strip()
+        raise RuntimeError(f"识别失败：{last or r.text[:200]}")
+
+    print()
+    raise RuntimeError(f"等太久了（{max_wait}秒），最后一次状态：{last}")
+
+
+def transcribe_volc_standard(video: str, cfg: dict) -> list:
+    """标准版：抽 mp3 → 传 OSS → 给公网地址 → 异步识别 → 删 OSS 文件。
+
+    好处：
+      · 比极速版便宜一半左右
+      · 不吃 base64 的体积限制，最长 5 小时、512 MB 一次性传完，不用切段
+    """
+    log(f"服务商：{cfg['label']}  （标准版·异步）")
+
+    ok, why = oss_ready()
+    if not ok:
+        raise SystemExit(
+            "\n  标准版需要一个公网音频地址，得先配好阿里云 OSS。\n"
+            f"  现在：{why}\n\n"
+            "  配法：\n"
+            "    setx OSS_ACCESS_KEY_ID     \"你的 AccessKey ID\"\n"
+            "    setx OSS_ACCESS_KEY_SECRET \"你的 AccessKey Secret\"\n"
+            "    setx OSS_BUCKET            \"你的 bucket 名\"\n"
+            "    setx OSS_ENDPOINT          \"oss-cn-hangzhou.aliyuncs.com\"\n"
+            "  然后重开一个终端。\n"
+            "  不想配 OSS 就用极速版：--asr-tier flash\n")
+
+    o = oss_config()
+    tmpdir = tempfile.mkdtemp(prefix="asr_std_")
+    mp3 = os.path.join(tmpdir, "audio.mp3")
+    oss_key = None
+
+    try:
+        log("抽音频（mp3，体积小上传快）…")
+        if not extract_audio_mp3(video, mp3):
+            raise SystemExit("  抽音频失败")
+        dur = audio_duration(mp3)
+        mb = os.path.getsize(mp3) / 1048576
+        log(f"音频 {dur/60:.1f} 分钟，{mb:.1f} MB")
+
+        log(f"上传到 OSS（{o['bucket']}）…")
+        url, oss_key = oss_put(mp3, o)
+        log(f"拿到临时链接，{o['expire']} 秒后失效", "✓")
+
+        log("提交给火山…")
+        task = volc_submit(url, cfg, "mp3")
+        log(f"任务已提交：{task}")
+
+        t0 = time.time()
+        cues = volc_poll(task, cfg, span_hint=dur)
+        cues.sort(key=lambda c: c["s"])
+
+        total_ch = sum(len(c["text"]) for c in cues)
+        log(f"完成：{len(cues)} 句 / {total_ch} 字 / 用时 {time.time()-t0:.0f} 秒", "✓")
+        return cues
+
+    finally:
+        if oss_key:
+            if oss_delete(oss_key, o):
+                log("已删掉 OSS 上的临时文件", "✓")
+            else:
+                log(f"OSS 临时文件没删掉，手动清一下：{oss_key}", "!")
+        import shutil
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+
 def transcribe_volc(video: str, cfg: dict) -> list:
     log(f"服务商：{cfg['label']}")
     log(f"资源 ID：{cfg['resource_id']}")
@@ -445,6 +729,8 @@ def transcribe_cloud(video: str, cfg: dict) -> list:
 
     # 火山引擎走自己的协议（原生逐句时间戳）
     if cfg["native"] == "volc":
+        if cfg.get("tier") == "standard":
+            return transcribe_volc_standard(video, cfg)
         return transcribe_volc(video, cfg)
 
     log(f"服务商：{cfg['label']}  ({cfg['model']})")

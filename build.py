@@ -749,8 +749,11 @@ def main():
     ap.add_argument("--course", default="", help="课程名，默认用目录名")
     ap.add_argument("--merge", type=float, default=6.0, help="字幕合并到最长几秒，0=不合并")
     ap.add_argument("--transcribe", action="store_true", help="没有字幕的用 ASR 转写")
-    ap.add_argument("--asr", choices=["local", "cloud"], default="local",
-                    help="local=本地 faster-whisper（离线）；cloud=云端 API（要 key）")
+    ap.add_argument("--asr", choices=["local", "cloud"], default="cloud",
+                    help="cloud=云端 API（默认，要 key）；local=本地 faster-whisper（要装模型）")
+    ap.add_argument("--asr-tier", choices=["flash", "standard"], default="",
+                    help="火山版本：flash=极速版（默认，同步快）；"
+                         "standard=标准版（便宜，异步，需要配阿里云 OSS 做中转）")
     ap.add_argument("--overwrite-srt", action="store_true",
                     help="已有 .srt 也重新识别（换 ASR 时用）")
     ap.add_argument("--whisper-model", default="medium")
@@ -894,7 +897,13 @@ def main():
                 if args.asr == "cloud":
                     log(f"[{eid}] 没有字幕，走云端识别 …")
                     from asr_cloud import asr_config, transcribe_cloud
-                    cues = transcribe_cloud(vpath, asr_config())
+                    acfg = asr_config()
+                    if args.asr_tier:
+                        acfg["tier"] = args.asr_tier
+                        acfg["resource_id"] = ("volc.bigasr.auc"
+                                               if args.asr_tier == "standard"
+                                               else "volc.bigasr.auc_turbo")
+                    cues = transcribe_cloud(vpath, acfg)
                 else:
                     log(f"[{eid}] 没有字幕，开始本地转写 …")
                     cues = transcribe(vpath, args.whisper_model, args.device)

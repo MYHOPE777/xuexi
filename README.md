@@ -284,6 +284,8 @@ python cos_deploy.py --prune      # 顺便删掉云端多余文件
 
 ### 云端语音识别
 
+**默认就是云端**，不用装任何本地模型。
+
 **火山引擎豆包**（推荐，中文口语和直播话术识别效果好）
 
 ```bash
@@ -291,13 +293,70 @@ setx ASR_PROVIDER volcengine
 setx ASR_API_KEY  "你的 API Key"
 ```
 
-新版 API 只需要 `x-api-key` 一个头。如果你的账号是老版（AppID + Access Token），再设一个 `ASR_APP_ID` 就行，代码会自动选鉴权方式。
+新版 API 只需要 `x-api-key` 一个头。老版账号（AppID + Access Token）再设一个 `ASR_APP_ID` 就行，代码自动选鉴权方式。
 
-可选：
+#### 两个版本，按需要选
+
+| | 极速版 `flash` | 标准版 `standard` |
+|---|---|---|
+| 音频怎么给 | base64 塞进请求体 | **一个公网 URL**，服务端自己下 |
+| 返回方式 | 同步，一次拿结果 | 异步，提交后轮询 |
+| 单文件限制 | 2 小时 / 100 MB | **5 小时 / 512 MB** |
+| 长音频 | 要切段 | **不用切，整段传** |
+| 价格 | 4.5 元/小时 | **2.3 元/小时** |
+| 额外依赖 | 无 | **要配一个对象存储** |
 
 ```bash
-setx ASR_RESOURCE_ID volc.bigasr.auc_turbo   # 极速版（默认），同步返回
-#                          volc.bigasr.auc    # 标准版，异步，更便宜
+# 用极速版（默认，最省事）
+setx ASR_TIER flash
+
+# 用标准版（便宜一半，但要配 OSS）
+setx ASR_TIER standard
+```
+
+也可以用命令行临时指定：
+
+```bash
+python build.py --transcribe --asr cloud --asr-tier standard
+```
+
+#### 标准版要配阿里云 OSS
+
+标准版不吃 base64，它要一个**公网能访问的音频地址**，自己去下载。
+所以先把音频传到 OSS，生成一个 1 小时有效的签名链接给它，识别完立刻删掉。
+
+**为什么要用 OSS 做中转**：服务端在境内，链接必须国内能访问。
+临时文件托管（`0x0.st` 之类）会把课程音频公开挂在网上，不行。
+
+**配置步骤：**
+
+```
+① 开通 OSS      https://oss.console.aliyun.com
+② 建一个 Bucket  地域选离你近的（如 oss-cn-hangzhou）
+                 读写权限选「私有」就行 —— 签名链接照样能读
+③ 创建 AccessKey  右上角头像 → AccessKey 管理 → 创建
+④ 设环境变量
+```
+
+```bash
+setx OSS_ACCESS_KEY_ID     "LTAI..."
+setx OSS_ACCESS_KEY_SECRET "xxxx"
+setx OSS_BUCKET            "你的bucket名"
+setx OSS_ENDPOINT          "oss-cn-hangzhou.aliyuncs.com"
+```
+
+装一下依赖：
+
+```bash
+pip install -r requirements-oss.txt
+```
+
+**成本**：42 分钟的音频转成 mp3 约 20 MB，上传 + 删除，一个月跑几十集也就几分钱。
+
+检查配好没：
+
+```bash
+python tools/check_standard.py
 ```
 
 **其它服务商**
@@ -308,6 +367,15 @@ setx ASR_PROVIDER openai        # OpenAI Whisper
 setx ASR_PROVIDER groq          # Groq（便宜快）
 setx ASR_API_KEY  "sk-..."
 ```
+
+#### 还想用本地模型？
+
+```bash
+pip install -r requirements-asr.txt
+python build.py --transcribe --asr local
+```
+
+但中文口语效果不如云端，而且慢 10 倍以上。**不推荐。**
 
 ### AI 总结
 
