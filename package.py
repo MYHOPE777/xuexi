@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+打包成可部署的静态站点
+
+用法：
+    python package.py                      # 生成 dist/（约 280 KB，不含视频）
+    python package.py --with-video         # 连 mp4 一起打（4 GB）
+    python package.py --single-file        # 生成能双击打开的 课程.html / 复盘.html
+    python package.py --out D:\\deploy      # 指定输出目录
+
+视频怎么办？
+    默认不打视频。用户自己从网盘下载 mp4，用页面里的 📁 选本地文件。
+    这样 dist/ 只有几百 KB，传哪都行，流量费 0。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+
+def say(msg, tag="·"):
+    print(f"  {tag} {msg}", flush=True)
+
+
+# 要打包的文件（视频单独控制）
+SHELL_FILES = ["index.html", "review.html", "sw.js", "manifest.webmanifest", "data.json"]
+SHELL_DIRS = ["assets"]
+
+
+def load_data():
+    p = os.path.join(HERE, "data.json")
+    if not os.path.exists(p):
+        sys.exit("  data.json 不存在，先跑 build.py")
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def strip_video(data):
+    """把服务器上的视频地址去掉 —— 强制走「用户选本地文件」这条路。"""
+    n = 0
+    for e in data.get("episodes", []):
+        if e.pop("videoWeb", None):
+            n += 1
+        e.pop("video", None)
+        e.pop("videoIpad", None)
+    data["videoMode"] = "local"
+    return n
+
+
+def encrypt_data(obj, password):
+    """用密码把课程数据加密。浏览器端用相同参数解密。
+
+    PBKDF2-SHA256 派生 256 位密钥 → AES-GCM 加密。
+    没有密码的人只能拿到一堆乱码。
+    """
+    import base64
+    import hashlib
+    import os as _os
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    plain = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    salt = _os.urandom(16)
+    iv = _os.urandom(12)
+    iters = 250000
+    key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iters, 32)
+    ct = AESGCM(key).encrypt(iv, plain, None)
+
+    b64 = lambda b: base64.b64encode(b).decode("ascii")
+    return {
+        "__encrypted": True,
+        "v": 1,
+        "alg": "AES-GCM-256",
+        "kdf": "PBKDF2-SHA256",
+        "iter": iters,
+        "salt": b64(salt),
+        "iv": b64(iv),
+        "ct": b64(ct),
+    }
+
+
+ROBOTS = """User-agent: *
+Disallow: /
+"""
+
+
+def inline_single(html_path, data, out_path):
+    """把一个页面 + CSS + JS + 数据全部塞进一个 HTML 文件。
+    这样双击就能打开，不用服务器、不用联网。"""
+    with open(html_path, encoding="utf-8") as f:
+        html = f.read()
+
+    # 1. 内联 CSS
+    def repl_css(m):
+        href = m.group(1)
+        p = os.path.join(HERE, href)
+        if not os.path.exists(p):
+            return m.group(0)
+        with open(p, encoding="utf-8") as cf:
+            return f"<style>\n{cf.read()}\n</style>"
+    html = re.sub(r'<link[^>]+href="((?:assets/)[^"]+\.css)"[^>]*>', repl_css, html)
+
+    # 2. 去掉 manifest / icon / sw 注册（file:// 下没用）
+    html = re.sub(r'<link[^>]+rel="(?:manifest|icon|apple-touch-icon)"[^>]*>', "", html)
+    html = re.sub(r'<meta[^>]+apple-mobile-web-app[^>]*>', "", html)
+    html = re.sub(
+        r"<script>\s*//?\s*离线缓存[\s\S]*?</script>", "", html, count=1)
+    html = re.sub(
+        r"<script>\s*if \('serviceWorker' in navigator\)[\s\S]*?</script>", "", html, count=1)
+
+    # 3. 内联数据（只插一次，放在第一个业务脚本之前）
+    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+    data_tag = f"<script>window.__COURSE_DATA__={payload};</script>"
+    state = {"done": False}
+
+    # 4. 内联业务脚本
+    def repl_js(m):
+        src = m.group(1)
+        p = os.path.join(HERE, src)
+        if not os.path.exists(p):
+            return m.group(0)
+        with open(p, encoding="utf-8") as jf:
+            js = jf.read()
+        prefix = ""
+        if not state["done"]:
+            state["done"] = True
+            prefix = data_tag + "\n"
+        return prefix + f"<script>\n{js}\n</script>"
+    html = re.sub(r'<script src="((?:assets/)[^"]+\.js)"></script>', repl_js, html)
+
+    # 万一没匹配到脚本标签，退一步把数据直接加在 </body> 前
+    if not state["done"]:
+        html = html.replace("</body>", data_tag + "\n</body>")
+
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(html)
+    return len(html.encode("utf-8"))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="打包成可部署的静态站点")
+    ap.add_argument("--out", default="dist", help="输出目录（默认 dist）")
+    ap.add_argument("--with-video", action="store_true",
+                    help="把 课程-通用/*.mp4 一起打进去（很大）")
+    ap.add_argument("--single-file", action="store_true",
+                    help="生成能双击打开的单个 HTML 文件")
+    ap.add_argument("--password", default="",
+                    help="给课程数据加密，打开页面要输这个密码")
+    args = ap.parse_args()
+
+    data = load_data()
+    out = args.out if os.path.isabs(args.out) else os.path.join(HERE, args.out)
+
+    print()
+    print(f"  输出目录：{out}")
+    print("  " + "─" * 52)
+
+    # ── 单文件模式 ──
+    if args.single_file:
+        os.makedirs(out, exist_ok=True)
+        n = strip_video(data)
+        say(f"已移除 {n} 个服务器视频地址（改为选本地文件）", "▸")
+
+        payload = encrypt_data(data, args.password) if args.password else data
+        if args.password:
+            say("课程数据已加密，打开要输密码 🔒", "✓")
+
+        pairs = [("index.html", "课程.html"), ("review.html", "复盘.html")]
+        for src, dst in pairs:
+            p = os.path.join(HERE, src)
+            if not os.path.exists(p):
+                say(f"{src} 不存在，跳过", "!")
+                continue
+            size = inline_single(p, payload, os.path.join(out, dst))
+            say(f"{dst}  {size/1024:.0f} KB", "✓")
+
+        readme = os.path.join(out, "怎么用.txt")
+        with open(readme, "w", encoding="utf-8") as f:
+            f.write(
+                "课程学习系统（单文件版）\n"
+                "========================\n\n"
+                "1. 双击 课程.html 用浏览器打开\n"
+                "2. 点播放器下方的 📁 按钮\n"
+                "3. 从电脑或手机里选这一集的视频（mp4）\n"
+                "4. 右边就会自动出现字幕、可以点句子跳转\n\n"
+                "注意：\n"
+                "  · 视频要先自己下载好（网盘里下）\n"
+                "  · 建议用 Chrome / Edge / Safari 打开\n"
+                "  · 笔记存在这个浏览器里，换浏览器就看不到\n"
+                "  · 想换设备就把整个文件夹拷过去\n"
+            )
+        say("怎么用.txt", "✓")
+        print()
+        print("  " + "─" * 52)
+        say("双击 课程.html 就能用，不需要服务器", "★")
+        print()
+        return
+
+    # ── 目录模式 ──
+    if os.path.isdir(out):
+        shutil.rmtree(out)
+    os.makedirs(out)
+
+    total = 0
+    for f in SHELL_FILES:
+        src = os.path.join(HERE, f)
+        if not os.path.exists(src):
+            say(f"{f} 不存在，跳过", "!")
+            continue
+        dst = os.path.join(out, f)
+        if f == "data.json":
+            # 默认把服务器视频地址去掉，强制走本地文件
+            if not args.with_video:
+                n = strip_video(data)
+                say(f"已移除 {n} 个服务器视频地址（改为选本地文件）", "▸")
+            if args.password:
+                # 加密：不写明文 data.json，只写 data.enc
+                blob = encrypt_data(data, args.password)
+                enc_path = os.path.join(out, "data.enc")
+                with open(enc_path, "w", encoding="utf-8") as fp:
+                    json.dump(blob, fp, ensure_ascii=False)
+                sz = os.path.getsize(enc_path)
+                total += sz
+                say(f"{'data.enc':<24} {sz/1024:>7.1f} KB   已加密 🔒", "✓")
+                continue
+            with open(dst, "w", encoding="utf-8") as fp:
+                json.dump(data, fp, ensure_ascii=False, indent=1)
+        else:
+            shutil.copy2(src, dst)
+        sz = os.path.getsize(dst)
+        total += sz
+        say(f"{f:<24} {sz/1024:>7.1f} KB", "✓")
+
+    # robots.txt：告诉爬虫别来
+    robots_path = os.path.join(out, "robots.txt")
+    with open(robots_path, "w", encoding="utf-8") as fp:
+        fp.write(ROBOTS)
+    total += os.path.getsize(robots_path)
+    say(f"{'robots.txt':<24} {os.path.getsize(robots_path)/1024:>7.1f} KB", "✓")
+
+    for d in SHELL_DIRS:
+        src = os.path.join(HERE, d)
+        if not os.path.isdir(src):
+            say(f"{d}/ 不存在，跳过", "!")
+            continue
+        dst = os.path.join(out, d)
+        shutil.copytree(src, dst,
+                        ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
+        sz = sum(os.path.getsize(os.path.join(r, x))
+                 for r, _dd, ff in os.walk(dst) for x in ff)
+        total += sz
+        say(f"{d}/{'':<22} {sz/1024:>7.1f} KB", "✓")
+
+    if args.with_video:
+        src = os.path.join(HERE, "课程-通用")
+        if os.path.isdir(src):
+            say("复制视频中（可能要一会儿）…", "▸")
+            dst = os.path.join(out, "课程-通用")
+            shutil.copytree(src, dst)
+            sz = sum(os.path.getsize(os.path.join(r, x))
+                     for r, _dd, ff in os.walk(dst) for x in ff)
+            total += sz
+            say(f"课程-通用/{'':<18} {sz/(1<<20):>7.0f} MB", "✓")
+
+    # 部署说明
+    readme = os.path.join(out, "README.txt")
+    with open(readme, "w", encoding="utf-8") as f:
+        f.write(
+            "课程学习系统 —— 静态站点\n"
+            "==========================\n\n"
+            "把这个文件夹整个传到任意静态托管即可：\n"
+            "  · Nginx / Apache（内网机器）\n"
+            "  · GitHub Pages\n"
+            "  · Cloudflare Pages\n"
+            "  · 阿里云 OSS / 腾讯云 COS 静态托管\n\n"
+            "注意：\n"
+            "  · 必须通过 http:// 或 https:// 访问，双击打开不行\n"
+            "    （浏览器安全策略会拦掉 data.json 的读取）\n"
+            "  · 想要双击可用，改用 python package.py --single-file\n"
+            "  · 视频默认不包含在这个包里，用户自己下载后用页面上的 📁 选\n"
+        )
+    say("README.txt", "✓")
+
+    print()
+    print("  " + "─" * 52)
+    if total < 1024 * 1024:
+        say(f"合计 {total/1024:.0f} KB —— 传哪儿都行", "★")
+    else:
+        say(f"合计 {total/(1<<20):.0f} MB", "★")
+    print()
+
+
+if __name__ == "__main__":
+    main()

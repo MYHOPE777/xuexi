@@ -1,0 +1,229 @@
+/* ═══════════════════════════════════════════════
+   访问门锁
+   ─────────────────────────────────────────────
+   数据可以用密码加密成 data.enc。
+   没有密码就只能拿到一堆乱码，爬虫抓了也没用。
+   密码在浏览器本地解密，永远不上传。
+
+   加密方式：PBKDF2-SHA256 派生密钥 + AES-GCM-256
+   ═══════════════════════════════════════════════ */
+(function (global) {
+  'use strict';
+
+  const PW_KEY = 'cp.pw';        // 记住密码，省得每次输
+
+  /* ---------- 样式（自己注入，两个页面都能用） ---------- */
+  const CSS = `
+#cpLock{
+  position:fixed; inset:0; z-index:99999;
+  display:flex; align-items:center; justify-content:center;
+  background:#080c14;                 /* 不用毛玻璃：低端机和无头浏览器会卡 */
+  font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+#cpLock[hidden]{ display:none !important; }
+#cpLock .lock-card{
+  width:min(92vw,340px); padding:28px 24px 24px;
+  background:#151b26; border:1px solid #253044; border-radius:16px;
+  box-shadow:0 24px 64px rgba(0,0,0,.6); text-align:center; color:#e6edf3;
+}
+#cpLock .lock-icon{ font-size:30px; line-height:1; margin-bottom:12px; }
+#cpLock .lock-title{ font-size:17px; font-weight:600; margin-bottom:4px; }
+#cpLock .lock-sub{ font-size:12.5px; color:#8b98ab; margin-bottom:18px; }
+#cpLock input{
+  width:100%; box-sizing:border-box; padding:11px 13px; font-size:14px;
+  background:#0e1420; border:1px solid #2a3547; border-radius:9px;
+  color:#e6edf3; outline:none; transition:border-color .15s;
+}
+#cpLock input:focus{ border-color:#444CFF; }
+#cpLock .lock-err{
+  min-height:17px; margin:9px 0 4px; font-size:12px; color:#ff7b72;
+}
+#cpLock button{
+  width:100%; padding:11px 0; font-size:14px; font-weight:600;
+  background:#444CFF; color:#fff; border:0; border-radius:9px; cursor:pointer;
+  transition:background .15s;
+}
+#cpLock button:hover:not(:disabled){ background:#5760ff; }
+#cpLock button:disabled{ opacity:.6; cursor:default; }
+`;
+  function ensureStyles() {
+    if (document.getElementById('cpLockCss')) return;
+    const s = document.createElement('style');
+    s.id = 'cpLockCss';
+    s.textContent = CSS;
+    document.head.appendChild(s);
+  }
+
+  /* ---------- base64 <-> ArrayBuffer ---------- */
+  function b64ToBuf(b64) {
+    const bin = atob(b64);
+    const buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    return buf;
+  }
+
+  /* ---------- 用密码派生出 AES 密钥 ---------- */
+  async function deriveKey(password, saltBuf, iterations) {
+    const enc = new TextEncoder();
+    const base = await crypto.subtle.importKey(
+      'raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']
+    );
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: saltBuf, iterations: iterations || 250000, hash: 'SHA-256' },
+      base,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+  }
+
+  /* ---------- 解密 ---------- */
+  async function decrypt(blob, password) {
+    if (!global.crypto || !crypto.subtle) {
+      throw new Error('这个环境不支持解密（需要 HTTPS 或 localhost）');
+    }
+    const key = await deriveKey(password, b64ToBuf(blob.salt), blob.iter);
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: b64ToBuf(blob.iv) },
+      key,
+      b64ToBuf(blob.ct)
+    );
+    return JSON.parse(new TextDecoder().decode(plain));
+  }
+
+  /* ---------- 密码输入界面 ---------- */
+  function askPassword(hint) {
+    ensureStyles();
+    return new Promise(resolve => {
+      let box = document.getElementById('cpLock');
+      if (!box) {
+        box = document.createElement('div');
+        box.id = 'cpLock';
+        box.innerHTML =
+          '<div class="lock-card">' +
+          '  <div class="lock-icon">🔒</div>' +
+          '  <div class="lock-title">课程库</div>' +
+          '  <div class="lock-sub">需要访问密码</div>' +
+          '  <input id="cpLockInput" type="password" placeholder="输入密码" ' +
+          '         autocomplete="current-password" spellcheck="false">' +
+          '  <div class="lock-err" id="cpLockErr"></div>' +
+          '  <button id="cpLockBtn">进入</button>' +
+          '</div>';
+        document.body.appendChild(box);
+
+        const input = box.querySelector('#cpLockInput');
+        const btn = box.querySelector('#cpLockBtn');
+        const err = box.querySelector('#cpLockErr');
+
+        const submit = () => {
+          const v = input.value.trim();
+          if (!v) { err.textContent = '请输入密码'; return; }
+          err.textContent = '';
+          btn.disabled = true;
+          btn.textContent = '验证中…';
+          const done = box.__resolve;
+          box.__resolve = null;
+          // 交回去，外面验证完再决定要不要关
+          done(v);
+        };
+
+        btn.addEventListener('click', submit);
+        input.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); });
+        box.__submit = submit;
+        box.__input = input;
+        box.__btn = btn;
+        box.__err = err;
+      }
+
+      box.hidden = false;
+      box.__resolve = resolve;
+      box.__input.value = '';
+      box.__btn.disabled = false;
+      box.__btn.textContent = '进入';
+      box.__err.textContent = hint || '';
+      setTimeout(() => box.__input.focus(), 50);
+    });
+  }
+
+  function showLockError(msg) {
+    const box = document.getElementById('cpLock');
+    if (!box) return;
+    box.__err.textContent = msg;
+    box.__btn.disabled = false;
+    box.__btn.textContent = '进入';
+    box.__input.focus();
+    box.__input.select();
+  }
+
+  function closeLock() {
+    const box = document.getElementById('cpLock');
+    if (box) box.hidden = true;
+  }
+
+  /* ---------- 主入口：拿到课程数据 ---------- */
+  async function load() {
+    // ① 单文件模式：数据已经在页面里了
+    if (global.__COURSE_DATA__) {
+      const d = global.__COURSE_DATA__;
+      if (d && d.__encrypted) return unlockLoop(d);
+      return d;
+    }
+
+    // ② 明文 data.json（没设密码时）
+    try {
+      const r = await fetch('data.json', { cache: 'no-store' });
+      if (r.ok) {
+        const d = await r.json();
+        if (d && d.episodes && d.episodes.length) return d;
+      }
+    } catch {}
+
+    // ③ 密文 data.enc
+    try {
+      const r = await fetch('data.enc', { cache: 'no-store' });
+      if (r.ok) {
+        const blob = await r.json();
+        return await unlockLoop(blob);
+      }
+    } catch {}
+
+    throw new Error('找不到课程数据');
+  }
+
+  /* ---------- 反复问密码直到正确 ---------- */
+  async function unlockLoop(blob) {
+    let pw = '';
+    try { pw = localStorage.getItem(PW_KEY) || ''; } catch {}
+
+    let hint = '';
+    for (let tries = 0; tries < 8; tries++) {
+      if (!pw) {
+        closeLock();
+        pw = await askPassword(hint);
+      }
+      try {
+        const data = await decrypt(blob, pw);
+        try { localStorage.setItem(PW_KEY, pw); } catch {}
+        closeLock();
+        return data;
+      } catch (e) {
+        try { localStorage.removeItem(PW_KEY); } catch {}
+        pw = '';
+        hint = '密码不对，再试一次';
+        showLockError(hint);
+        // 下一轮会重新问
+        const box = document.getElementById('cpLock');
+        if (box) box.hidden = false;
+      }
+    }
+    throw new Error('密码试错次数太多');
+  }
+
+  /* ---------- 退出：清掉记住的密码 ---------- */
+  function lockOut() {
+    try { localStorage.removeItem(PW_KEY); } catch {}
+    location.reload();
+  }
+
+  global.CPLock = { load, lockOut, decrypt, askPassword };
+})(window);

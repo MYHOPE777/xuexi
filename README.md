@@ -1,0 +1,299 @@
+# 课程学习系统
+
+把一堆录屏课程，变成**能边看边查、能复盘、能做笔记**的学习工具。
+
+视频左边放，字幕右边跟，点一句话就跳过去；再自动生成总结、思维导图、问答卡片。
+
+> 视频可以放在服务器上，也可以完全不放 —— 用户自己选本地文件，服务器只出文字。**一套 300 KB 的静态站就能跑起来。**
+
+---
+
+## 特性
+
+**学习播放器**
+- 左边视频 / 右边字幕，播放时自动高亮当前句
+- 点任意一句直接跳转到那个时间点
+- 字幕搜索、倍速、上一集下一集、学习状态标记
+- 笔记存本地，可导出 Markdown
+
+**AI 生成**
+- 每集一句话总结 + 分段要点
+- 思维导图（markmap 渲染）
+- 问答卡片（可导出成 Anki 用的 CSV）
+- 易错点清单
+
+**复盘分析页**
+- 数据看板：互动、停留、传播、转化指标
+- 高频词云、语速曲线、内容结构占比、口头禅统计
+- 逐段原文 + 时间轴跳转
+
+**工程能力**
+- 本地转写（faster-whisper）或云端转写（火山豆包 / 硅基流 / OpenAI / Groq）
+- 转写结果按**内容指纹**缓存，改文件名、挪位置都不重转
+- 自动转码成浏览器能播的 MP4（支持 NVENC 显卡加速）
+- 批量选视频 / 选整个文件夹，自动认出每个文件是第几集
+- 内容可加密，打开要输密码，爬虫抓到也是乱码
+- PWA，装到主屏幕后离线可用
+
+---
+
+## 快速开始
+
+```bash
+# 1. 装依赖
+pip install faster-whisper requests
+
+# 2. 把视频放进 courses/ 目录（什么格式都行，会转码）
+#    mkdir courses && cp 你的视频.mp4 courses/
+
+# 3. 一条命令：转码 + 转写 + 生成总结
+python build.py --transcribe --summarize
+
+# 4. 打开看
+python serve.py --open
+```
+
+默认用**本地模型**转写，不需要任何 API key。想用云端就加 `--asr cloud`。
+
+---
+
+## 需要什么
+
+| 用途 | 东西 | 必需 |
+|---|---|---|
+| 转码 / 抽音频 | [FFmpeg](https://ffmpeg.org/download.html) | ✅ |
+| 转写 | `pip install faster-whisper` | 二选一 |
+| | 云端 API key（见下） | |
+| AI 总结 | 任何兼容 OpenAI 协议的模型 | 可选 |
+| 显卡加速 | NVIDIA 显卡 + CUDA | 可选 |
+
+FFmpeg 要能在命令行直接调用（加进 PATH）。
+
+---
+
+## 工作流程
+
+```
+课程视频（任意格式）
+      │
+      ├─ ① 转码 ──→ MP4 (H.264)，浏览器能播
+      │
+      ├─ ② 抽音频 ──→ 16kHz 单声道 WAV
+      │
+      ├─ ③ 语音转文字 ──→ 带时间戳的句子列表
+      │                    ├─ 本地：faster-whisper
+      │                    └─ 云端：豆包 / 硅基流 / OpenAI / Groq
+      │
+      ├─ ④ 大模型总结 ──→ 要点 / 导图 / 卡片 / 易错点
+      │
+      └─ ⑤ 写进 data.json ──→ 网页读这个
+```
+
+转写结果会按 **`文件大小 + 时长 + 编码 + 分辨率`** 算一个指纹存进 `asr_cache/`。
+**同一个视频改名、换目录，都不会重新转写。**
+
+---
+
+## 两种用法
+
+### A. 视频放服务器上
+
+```bash
+python build.py --transcribe --summarize
+python serve.py
+```
+
+局域网内打开 `http://你的内网IP:8000`，视频直接从服务器加载。
+`serve.py` 支持 Range 请求，拖进度条没问题。
+
+### B. 视频不放服务器（省成本）
+
+用户自己下载视频到本地，网页只传文字。
+
+```bash
+python package.py --out dist        # 打包成 300 KB 的静态站
+```
+
+部署 `dist/` 到任何静态托管，用户打开后：
+
+1. 点 **📁 选择本地视频**（可多选）
+2. 或点 **📂 选择整个文件夹**（会递归扫子目录，Chrome 还能记住）
+3. 自动认出每个文件是第几集，字幕立刻出现
+
+**视频不经过服务器，流量费基本为 0。**
+
+---
+
+## 部署
+
+打个包，传上去就行：
+
+```bash
+python package.py --out dist --password "你的密码"
+```
+
+`dist/` 里只有几样东西：
+
+```
+index.html          review.html
+sw.js               manifest.webmanifest
+data.enc            robots.txt
+assets/             README.txt
+```
+
+合计 **300 KB 左右**。
+
+放到哪都行：
+
+- Nginx / Apache（内网机器）
+- GitHub Pages / Cloudflare Pages
+- 阿里云 OSS / 腾讯云 COS 静态托管
+
+> ⚠️ 必须通过 `http://` 或 `https://` 访问。直接双击 HTML 打开会因为浏览器的安全策略读不到数据。
+> 想要双击可用，用 `python package.py --single-file`。
+
+### 一键传到腾讯云 COS
+
+```bash
+python cos_deploy.py --check      # 先测连通
+python cos_deploy.py              # 上传
+python cos_deploy.py --prune      # 顺便删掉云端多余文件
+```
+
+会按文件类型自动设好缓存头 —— `sw.js` 和 `data.json` 设 `no-cache`，图片设长缓存。
+
+---
+
+## 配置
+
+全部通过环境变量，**不需要改代码**。
+
+### 云端语音识别
+
+**火山引擎豆包**（推荐，中文口语和直播话术识别效果好）
+
+```bash
+setx ASR_PROVIDER volcengine
+setx ASR_API_KEY  "你的 API Key"
+```
+
+新版 API 只需要 `x-api-key` 一个头。如果你的账号是老版（AppID + Access Token），再设一个 `ASR_APP_ID` 就行，代码会自动选鉴权方式。
+
+可选：
+
+```bash
+setx ASR_RESOURCE_ID volc.bigasr.auc_turbo   # 极速版（默认），同步返回
+#                          volc.bigasr.auc    # 标准版，异步，更便宜
+```
+
+**其它服务商**
+
+```bash
+setx ASR_PROVIDER siliconflow   # 硅基流
+setx ASR_PROVIDER openai        # OpenAI Whisper
+setx ASR_PROVIDER groq          # Groq（便宜快）
+setx ASR_API_KEY  "sk-..."
+```
+
+### AI 总结
+
+任何兼容 OpenAI 协议的服务：
+
+```bash
+setx LLM_API_KEY  "sk-..."
+setx LLM_BASE_URL "https://api.deepseek.com"
+setx LLM_MODEL    "deepseek-chat"
+```
+
+设完**开新终端**才生效。
+
+---
+
+## 常用命令
+
+```bash
+python build.py                          # 转码 + 读已有字幕
+python build.py --transcribe             # 没有字幕的转写
+python build.py --transcribe --asr cloud # 用云端转写
+python build.py --summarize              # 生成总结 / 导图 / 卡片
+python build.py --proofread              # 校对错别字（不动时间轴）
+python build.py --overwrite-srt          # 换 ASR 时强制重认
+python build.py --only 第02课            # 只处理文件名含这几个字的
+python build.py --web-height 720 --crf 26  # 转成 720p 省空间
+
+python serve.py --open                   # 起本地服务器
+python serve.py --port 9000              # 换端口
+
+python package.py --out dist             # 打包静态站
+python package.py --single-file          # 单个 HTML，双击能用
+python package.py --password "xxx"       # 加密内容
+```
+
+---
+
+## 适配别的行业
+
+内置的词表和提示词是按 **抖音直播带货** 调的，换成别的行业要改三个地方：
+
+| 位置 | 改什么 |
+|---|---|
+| `build.py` 的 `PROOF_PROMPT` | 校对提示词里的行业术语 |
+| `assets/review.js` 的 `CAT.term` | 复盘页识别「术语密度」的正则 |
+| `prompt.md` | 生成总结的提示词 |
+
+其余部分（转码、转写、播放器、部署）都是通用的。
+
+---
+
+## 项目结构
+
+```
+build.py            构建流水线：转码 → 转写 → 总结 → 写数据
+asr_cloud.py        云端语音识别（火山 / 硅基流 / OpenAI / Groq）
+serve.py            本地服务器（支持 Range，拖进度条要用）
+package.py          打包成静态站，可加密
+publish.py          管理员一键：处理 + 校验 + 推送到 NAS
+cos_deploy.py       上传到腾讯云 COS
+
+index.html          学习播放器
+review.html         复盘分析页
+sw.js               Service Worker（离线缓存）
+assets/
+  app.js            播放器逻辑
+  review.js         复盘页逻辑
+  lock.js           访问密码 + 内容解密
+  style.css         播放器样式
+  review.css        复盘页样式
+
+data.json           课程数据（字幕 / 总结 / 卡片）
+data.demo.json      演示数据，没有课程时用它
+pan.json            网盘下载地址（可选）
+prompt.md           生成总结的提示词
+tools/              排查和验证脚本
+```
+
+---
+
+## 常见问题
+
+**视频拖进度条没反应？**
+用 `serve.py` 起服务，别用 `python -m http.server` —— 后者不支持 Range 请求。
+
+**`.mov` / `.mkv` 在安卓和 Windows 上播不了？**
+HEVC 编码 + QuickTime 容器的格式，只有苹果设备原生支持。
+跑 `python build.py` 会自动转成 H.264 的 MP4。
+
+**页面能打开但没字幕？**
+检查 `data.json` 是不是传上去了。用了 `--password` 的话，文件是 `data.enc`。
+
+**更新了内容但用户看到的还是旧的？**
+`sw.js` 或 `data.json` 的缓存头没设 `no-cache`。用 `cos_deploy.py` 上传会自动设好。
+
+**字幕质量不满意？**
+本地 whisper 对中文口语有天花板。换云端 ASR 会有明显提升 —— 尤其是数字、行业黑话、带口音的语音。
+
+---
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+云端 ASR —— 把视频里的声音送去云端识别，本地不再跑模型。
+
+设计要点
+--------
+1. 音频先在「静音处」切开，再分别送云端。
+   → 这样即使云端只返回整段文字（比如 SenseVoice），我们也有精确时间戳。
+2. 每段识别完，按标点把长句切回短句，再把这一段的时长按字数比例分配。
+   → 最终每句 5~8 秒，和本地 whisper 的效果一致。
+3. 走 OpenAI 兼容的 /audio/transcriptions 接口。
+   → 硅基流 / OpenAI / Groq / 自建的 faster-whisper 服务，都能用。
+
+配置（环境变量）
+----------------
+    ASR_PROVIDER  siliconflow | openai | groq | custom
+    ASR_API_KEY   你的 key
+    ASR_BASE_URL  仅 custom 时需要
+    ASR_MODEL     仅 custom 时需要
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+try:
+    import requests
+except ImportError:                                   # pragma: no cover
+    requests = None
+
+# ── 内置服务商预设 ──
+PROVIDERS = {
+    "volcengine": {
+        "base": "",                     # 下面单独走火山协议
+        "model": "bigmodel",
+        "label": "火山引擎 豆包语音（懂抖音，带逐句时间戳）",
+        "native": "volc",
+    },
+    "siliconflow": {
+        "base": "https://api.siliconflow.cn/v1",
+        "model": "FunAudioLLM/SenseVoiceSmall",
+        "label": "硅基流 SenseVoice（中文强，便宜）",
+    },
+    "openai": {
+        "base": "https://api.openai.com/v1",
+        "model": "whisper-1",
+        "label": "OpenAI whisper-1",
+    },
+    "groq": {
+        "base": "https://api.groq.com/openai/v1",
+        "model": "whisper-large-v3",
+        "label": "Groq whisper-large-v3（快）",
+    },
+    "custom": {
+        "base": "",
+        "model": "",
+        "label": "自建 / 其它 OpenAI 兼容服务",
+    },
+}
+
+# 火山引擎极速版
+VOLC_FLASH = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash"
+VOLC_SUBMIT = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/submit"
+VOLC_QUERY = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/query"
+
+
+def log(msg, tag="·"):
+    print(f"  {tag} {msg}", flush=True)
+
+
+# ══════════════════════ 配置 ══════════════════════
+
+def asr_config() -> dict:
+    provider = os.environ.get("ASR_PROVIDER", "volcengine").strip().lower()
+    preset = PROVIDERS.get(provider, PROVIDERS["custom"])
+    base = os.environ.get("ASR_BASE_URL") or preset["base"]
+    model = os.environ.get("ASR_MODEL") or preset["model"]
+    return {
+        "provider": provider,
+        "label": preset["label"],
+        "native": preset.get("native", ""),
+        "base": base.rstrip("/"),
+        "model": model,
+        "key": os.environ.get("ASR_API_KEY", "").strip(),
+        "app_id": os.environ.get("ASR_APP_ID", "").strip(),
+        "resource_id": os.environ.get("ASR_RESOURCE_ID", "volc.bigasr.auc_turbo"),
+        "timeout": int(os.environ.get("ASR_TIMEOUT", "300")),
+        "workers": int(os.environ.get("ASR_WORKERS", "3")),
+    }
+
+
+def check_config(cfg: dict) -> str:
+    """返回空字符串表示没问题，否则返回错误说明。"""
+    if requests is None:
+        return "缺少 requests 库：pip install requests"
+
+    if cfg["native"] == "volc":
+        # 两种鉴权方式，有 key 就行：
+        #   新版：只给 x-api-key（不需要 AppID）
+        #   旧版：AppID + Access Token
+        if not cfg["key"]:
+            return ("火山语音缺少密钥。二选一：\n"
+                    "      新版（推荐）setx ASR_API_KEY \"你控制台里的 API Key\"\n"
+                    "      旧版        setx ASR_APP_ID \"AppID\" 并 setx ASR_API_KEY \"Access Token\"")
+        return ""
+
+    if not cfg["key"]:
+        return ("没有 ASR_API_KEY。先拿一个云端 ASR 的 key：\n"
+                "      火山引擎 https://console.volcengine.com/speech/app （豆包语音，有免费额度）\n"
+                "      硅基流   https://cloud.siliconflow.cn\n"
+                "      然后 setx ASR_API_KEY \"sk-...\" 并重开终端")
+    if not cfg["base"]:
+        return "没有 ASR_BASE_URL（provider=custom 时必须填）"
+    if not cfg["model"]:
+        return "没有 ASR_MODEL（provider=custom 时必须填）"
+    return ""
+
+
+# ══════════════════════ 音频处理 ══════════════════════
+
+def extract_audio(video: str, out_wav: str) -> bool:
+    """抽成 16k 单声道 wav（云端都认这个）。"""
+    r = subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-i", video,
+         "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out_wav],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        log("抽音频失败：" + (r.stderr or "")[-200:], "!")
+        return False
+    return True
+
+
+def detect_silence(wav: str, noise_db: int = -32, min_sil: float = 0.35) -> list:
+    """返回所有停顿结束时刻（秒）。"""
+    r = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-nostdin", "-i", wav,
+         "-af", f"silencedetect=noise={noise_db}dB:d={min_sil}", "-f", "null", "-"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    pts = []
+    for m in re.finditer(r"silence_end:\s*([\d.]+)", r.stderr or ""):
+        try:
+            pts.append(float(m.group(1)))
+        except ValueError:
+            pass
+    return sorted(pts)
+
+
+def plan_chunks(wav: str, target: float = 26.0, hard_max: float = 45.0) -> list:
+    """按停顿点把音频切成一段段，每段尽量接近 target 秒。
+    返回 [(start, end), …]"""
+    dur = audio_duration(wav)
+    if dur <= 0:
+        return []
+    silent = detect_silence(wav)
+
+    cuts, cur = [0.0], 0.0
+    for t in silent:
+        if t <= cur:
+            continue
+        if t - cur >= target:
+            cuts.append(t)
+            cur = t
+        elif t - cur >= hard_max:          # 实在没停顿，硬切
+            cuts.append(t)
+            cur = t
+    if dur - cur > 1.0:
+        cuts.append(dur)
+    else:
+        cuts[-1] = dur
+
+    return [(cuts[i], cuts[i + 1]) for i in range(len(cuts) - 1)
+            if cuts[i + 1] - cuts[i] > 0.5]
+
+
+def audio_duration(wav: str) -> float:
+    r = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", wav],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        return float((r.stdout or "0").strip())
+    except ValueError:
+        return 0.0
+
+
+def cut_audio(wav: str, start: float, end: float, out: str) -> bool:
+    r = subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+         "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", wav,
+         "-c", "copy", out],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode == 0 and os.path.exists(out):
+        return True
+    # copy 失败就重编码
+    r = subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+         "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-i", wav,
+         "-c:a", "pcm_s16le", out],
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return r.returncode == 0 and os.path.exists(out)
+
+
+# ══════════════════════ 云端识别 ══════════════════════
+
+def post_audio(path: str, cfg: dict, language: str = "zh") -> str:
+    """调一次云端识别，返回纯文本。"""
+    url = cfg["base"] + "/audio/transcriptions"
+    with open(path, "rb") as f:
+        files = {"file": (os.path.basename(path), f, "audio/wav")}
+        data = {"model": cfg["model"], "language": language}
+        r = requests.post(
+            url, headers={"Authorization": "Bearer " + cfg["key"]},
+            files=files, data=data, timeout=cfg["timeout"])
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+    try:
+        j = r.json()
+    except json.JSONDecodeError:
+        return r.text.strip()
+    return (j.get("text") or "").strip()
+
+
+def split_text_by_punct(text: str) -> list:
+    """把一段话按标点切成短句。"""
+    t = (text or "").strip()
+    if not t:
+        return []
+    parts = re.split(r"(?<=[。！？；!?;])", t)
+    out = []
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        # 太长的再用逗号切
+        if len(p) > 60:
+            out.extend(x.strip() for x in re.split(r"(?<=[，,])", p) if x.strip())
+        else:
+            out.append(p)
+    return out
+
+
+def cues_from_chunk(text: str, start: float, end: float) -> list:
+    """一段文字 → 若干带时间戳的短句（按字数比例分配时长）。"""
+    parts = split_text_by_punct(text)
+    if not parts:
+        return []
+    total_chars = sum(len(p) for p in parts) or 1
+    span = max(0.5, end - start)
+    cues, t = [], start
+    for p in parts:
+        d = span * (len(p) / total_chars)
+        cues.append({"s": round(t, 2), "e": round(t + d, 2), "text": p})
+        t += d
+    return cues
+
+
+# ══════════════════════ 火山引擎 豆包语音（原生协议）══════════════════════
+
+def _volc_headers(cfg: dict) -> dict:
+    """火山语音的两种鉴权方式：
+
+    · 新版（推荐）：只放 x-api-key，不需要 AppID
+    · 旧版：X-Api-App-Key(AppID) + X-Api-Access-Key(Token)
+
+    哪个能用取决于账号拿的是哪种密钥，这里按有没有 AppID 自动选。
+    """
+    import uuid
+    h = {
+        "Content-Type": "application/json",
+        "X-Api-Resource-Id": cfg["resource_id"] or "volc.bigasr.auc_turbo",
+        "X-Api-Request-Id": str(uuid.uuid4()),
+        "X-Api-Sequence": "-1",
+    }
+    if cfg.get("app_id"):
+        h["X-Api-App-Key"] = cfg["app_id"]
+        h["X-Api-Access-Key"] = cfg["key"]
+    else:
+        h["x-api-key"] = cfg["key"]
+    return h
+
+
+def volc_recognize(wav_path: str, cfg: dict, offset: float = 0.0,
+                   span_hint: float = 0.0) -> list:
+    """识别一个音频文件，返回带时间戳的 cues。offset 是这个文件在整片里的起点。"""
+    import base64
+
+    with open(wav_path, "rb") as f:
+        b64 = base64.b64encode(f.read()).decode()
+
+    body = {
+        "user": {"uid": "course-player"},
+        "audio": {
+            "data": b64,
+            "format": "wav",
+            "codec": "raw",
+            "rate": 16000,
+            "bits": 16,
+            "channel": 1,
+        },
+        "request": {
+            "model_name": cfg["model"] or "bigmodel",
+            "show_utterances": True,      # 关键：要这个才会返回逐句时间戳
+            "enable_itn": True,
+            "enable_punc": True,
+            "enable_ddc": True,
+        },
+    }
+
+    r = requests.post(VOLC_FLASH, headers=_volc_headers(cfg),
+                      data=json.dumps(body), timeout=cfg["timeout"])
+
+    status = r.headers.get("X-Api-Status-Code", "")
+    if status and status != "20000000":
+        raise RuntimeError(f"火山返回 {status}: {r.headers.get('X-Api-Message', '')}")
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
+
+    j = r.json()
+    res = j.get("result") or j
+    utts = res.get("utterances") or []
+
+    # 时间单位判断：毫秒还是秒
+    raw_max = max((float(u.get("end_time") or 0) for u in utts), default=0)
+    per_ms = raw_max > max(1.0, span_hint) * 2 if span_hint else raw_max > 10000
+    scale = 0.001 if per_ms else 1.0
+
+    cues = []
+    for u in utts:
+        txt = (u.get("text") or "").strip()
+        if not txt:
+            continue
+        s = float(u.get("start_time") or 0) * scale + offset
+        e = float(u.get("end_time") or 0) * scale + offset
+        if e <= s:
+            e = s + 1.0
+        cues.append({"s": round(s, 2), "e": round(e, 2), "text": txt})
+    return cues
+
+
+def plan_fixed_chunks(dur: float, seg: float = 480.0) -> list:
+    """火山走的是整段上传，不需要在静音处切；按固定时长切就行。"""
+    out, t = [], 0.0
+    while t < dur - 0.5:
+        e = min(dur, t + seg)
+        out.append((t, e))
+        t = e
+    return out
+
+
+def transcribe_volc(video: str, cfg: dict) -> list:
+    log(f"服务商：{cfg['label']}")
+    log(f"资源 ID：{cfg['resource_id']}")
+
+    tmpdir = tempfile.mkdtemp(prefix="asr_volc_")
+    wav = os.path.join(tmpdir, "full.wav")
+    try:
+        log("抽音频（16k 单声道）…")
+        if not extract_audio(video, wav):
+            raise SystemExit("  抽音频失败")
+
+        dur = audio_duration(wav)
+        size_mb = os.path.getsize(wav) / 1048576
+        log(f"音频 {dur/60:.1f} 分钟，{size_mb:.0f} MB")
+
+        # 按「体积上限」算每段能放多长，别傻切固定时长。
+        # 16k 单声道 16bit = 32000 字节/秒；base64 后 ×4/3。
+        BYTES_PER_SEC = 32000
+        MAX_B64_MB = 90                      # 留 10MB 余量给 JSON 和请求头
+        seg = MAX_B64_MB * 1048576 / (4 / 3) / BYTES_PER_SEC   # ≈ 2210 秒 ≈ 36 分钟
+
+        chunks = plan_fixed_chunks(dur, seg)
+        log(f"每段可放 {seg/60:.0f} 分钟，切成 {len(chunks)} 段上传")
+
+        pieces = []
+        for i, (s, e) in enumerate(chunks):
+            p = os.path.join(tmpdir, f"c{i:03d}.wav")
+            if cut_audio(wav, s, e, p):
+                pieces.append((i, s, e, p))
+        if not pieces:
+            raise SystemExit("  切音频失败")
+
+        t0 = time.time()
+        results = {}
+
+        def work(item):
+            i, s, e, p = item
+            for attempt in range(2):
+                try:
+                    return i, volc_recognize(p, cfg, 0.0, e - s), None
+                except Exception as ex:
+                    if attempt == 1:
+                        return i, None, ex
+                    time.sleep(2)
+
+        with ThreadPoolExecutor(max_workers=max(1, cfg["workers"])) as pool:
+            futs = [pool.submit(work, it) for it in pieces]
+            for n, f in enumerate(as_completed(futs), 1):
+                i, cu, ex = f.result()
+                results[i] = (cu, ex)
+                sys.stdout.write(f"\r      识别 {n}/{len(pieces)}")
+                sys.stdout.flush()
+        print()
+
+        cues, failed = [], 0
+        for i, s, e, _ in pieces:
+            cu, ex = results.get(i, (None, "missing"))
+            if cu is None:
+                failed += 1
+                log(f"第 {i+1} 段失败：{ex}", "!")
+                continue
+            # 段内时间戳是相对的，加上本段起点
+            for c in cu:
+                cues.append({"s": round(c["s"] + s, 2),
+                             "e": round(c["e"] + s, 2),
+                             "text": c["text"]})
+
+        if failed == len(pieces):
+            raise SystemExit("  所有分段都失败了，检查 AppID / Token / 资源ID")
+
+        cues.sort(key=lambda c: c["s"])
+        total_ch = sum(len(c["text"]) for c in cues)
+        log(f"完成：{len(cues)} 句 / {total_ch} 字 / 用时 {time.time()-t0:.0f} 秒", "✓")
+        if failed:
+            log(f"{failed} 段失败，这部分内容会缺", "!")
+        return cues
+    finally:
+        import shutil
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+# ══════════════════════ 主入口 ══════════════════════
+
+def transcribe_cloud(video: str, cfg: dict) -> list:
+    """视频 → 带时间戳的字幕。全程不跑本地模型。"""
+    err = check_config(cfg)
+    if err:
+        raise SystemExit("\n  " + err + "\n")
+
+    # 火山引擎走自己的协议（原生逐句时间戳）
+    if cfg["native"] == "volc":
+        return transcribe_volc(video, cfg)
+
+    log(f"服务商：{cfg['label']}  ({cfg['model']})")
+
+    tmpdir = tempfile.mkdtemp(prefix="asr_cloud_")
+    wav = os.path.join(tmpdir, "full.wav")
+    try:
+        log("抽音频…")
+        if not extract_audio(video, wav):
+            raise SystemExit("  抽音频失败")
+
+        dur = audio_duration(wav)
+        log(f"音频 {dur/60:.1f} 分钟，{os.path.getsize(wav)//1048576} MB")
+
+        chunks = plan_chunks(wav)
+        if not chunks:
+            raise SystemExit("  没能切出音频片段")
+        log(f"按停顿切成 {len(chunks)} 段，最长 {max(e-s for s,e in chunks):.0f} 秒")
+
+        # 切文件
+        pieces = []
+        for i, (s, e) in enumerate(chunks):
+            p = os.path.join(tmpdir, f"p{i:04d}.wav")
+            if cut_audio(wav, s, e, p):
+                pieces.append((i, s, e, p))
+        log(f"切好 {len(pieces)} 个片段，开始上传识别…")
+
+        results = {}
+        done = 0
+        t0 = time.time()
+
+        def work(item):
+            i, s, e, p = item
+            try:
+                return i, post_audio(p, cfg), None
+            except Exception as ex:
+                return i, None, ex
+
+        with ThreadPoolExecutor(max_workers=max(1, cfg["workers"])) as pool:
+            futs = [pool.submit(work, it) for it in pieces]
+            for f in as_completed(futs):
+                i, text, ex = f.result()
+                results[i] = text
+                done += 1
+                if done % 10 == 0 or done == len(pieces):
+                    rate = done / max(0.01, time.time() - t0)
+                    sys.stdout.write(f"\r      识别 {done}/{len(pieces)}"
+                                     f"  ({rate:.1f} 段/秒)")
+                    sys.stdout.flush()
+        print()
+
+        # 组装字幕
+        cues = []
+        for i, s, e, _ in pieces:
+            txt = results.get(i) or ""
+            cues.extend(cues_from_chunk(txt, s, e))
+
+        failed = sum(1 for v in results.values() if not v)
+        if failed:
+            log(f"{failed} 段没识别出内容（可能是静音）", "!")
+        log(f"完成：{len(cues)} 句，用时 {time.time() - t0:.0f} 秒", "✓")
+        return cues
+    finally:
+        import shutil
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    # 单文件自测：python asr_cloud.py <视频> [输出.srt]
+    import build as _b
+
+    if len(sys.argv) < 2:
+        print("用法: python asr_cloud.py <视频文件> [输出.srt]")
+        sys.exit(1)
+    src = sys.argv[1]
+    cfg = asr_config()
+    cu = transcribe_cloud(src, cfg)
+    if len(sys.argv) >= 3:
+        _b.write_srt(cu, sys.argv[2])
+        print("  已写入", sys.argv[2])
+    else:
+        for c in cu[:20]:
+            print(f"  {c['s']:7.1f}  {c['text']}")
