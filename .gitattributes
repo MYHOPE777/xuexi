@@ -1,0 +1,21 @@
+# 统一换行符，避免 Windows 和 Mac 互相改文件
+* text=auto eol=lf
+
+# 这些必须是 LF，不然在 Linux/Mac 上跑不了
+*.sh    text eol=lf
+*.py    text eol=lf
+*.js    text eol=lf
+*.css   text eol=lf
+*.html  text eol=lf
+*.json  text eol=lf
+*.md    text eol=lf
+
+# PowerShell 脚本在 Windows 上用 CRLF
+*.ps1   text eol=crlf
+
+# 二进制
+*.png   binary
+*.jpg   binary
+*.ico   binary
+*.mp4   binary
+*.mov   binary
