@@ -158,8 +158,17 @@ def main():
     ap.add_argument("--single-file", action="store_true",
                     help="生成能双击打开的单个 HTML 文件")
     ap.add_argument("--password", default="",
-                    help="给课程数据加密，打开页面要输这个密码")
+                    help="把课程内容整个加密（更强，但改密码要重新加密整块数据）")
+    ap.add_argument("--gate", default="",
+                    help="只加一道门口密码，数据本身不加密（改密码只改一个小文件）")
     args = ap.parse_args()
+
+    # --gate：顺手把 gate.json 生成出来，省得再跑一次 setpass.py
+    if args.gate:
+        from setpass import make_gate
+        with open(os.path.join(HERE, "gate.json"), "w", encoding="utf-8") as f:
+            json.dump(make_gate(args.gate), f, ensure_ascii=False, indent=2)
+        say("访问密码已更新（gate.json）", "✓")
 
     data = load_data()
     out = args.out if os.path.isabs(args.out) else os.path.join(HERE, args.out)
@@ -250,6 +259,20 @@ def main():
         fp.write(ROBOTS)
     total += os.path.getsize(robots_path)
     say(f"{'robots.txt':<24} {os.path.getsize(robots_path)/1024:>7.1f} KB", "✓")
+
+    # gate.json：门口密码（有就带上，没有就是谁都能看）
+    # 用了 --password 整块加密的话就不带 —— 那种模式密码在密文里，两份一起会打架
+    gate_src = os.path.join(HERE, "gate.json")
+    if args.password:
+        pass
+    elif os.path.exists(gate_src):
+        dst = os.path.join(out, "gate.json")
+        shutil.copy2(gate_src, dst)
+        total += os.path.getsize(dst)
+        say(f"{'gate.json':<24} {os.path.getsize(dst)/1024:>7.1f} KB   "
+            f"要输密码 🔑", "✓")
+    else:
+        say("没设访问密码（想知道怎么设：python setpass.py 你的密码）", "·")
 
     for d in SHELL_DIRS:
         src = os.path.join(HERE, d)

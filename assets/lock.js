@@ -1,11 +1,19 @@
 /* ═══════════════════════════════════════════════
    访问门锁
    ─────────────────────────────────────────────
-   数据可以用密码加密成 data.enc。
-   没有密码就只能拿到一堆乱码，爬虫抓了也没用。
-   密码在浏览器本地解密，永远不上传。
+   两种模式，自动识别，不用配：
 
-   加密方式：PBKDF2-SHA256 派生密钥 + AES-GCM-256
+   ① 明文 data.json + gate.json   ← 平时用这个
+      门口问一句密码，对指纹就放行。
+      改密码只要换 gate.json 一个小文件，几秒钟。
+      挡住随手点进来的人和搜索引擎；
+      挡不住铁了心的人（他直接下 data.json）。
+
+   ② 加密 data.enc               ← 需要真保密时用
+      整个课程数据 AES-GCM 加密，没有密码只能拿到乱码。
+      改密码要把整块数据重新加密。
+
+   密码本身永远不上传，只在浏览器本地算。
    ═══════════════════════════════════════════════ */
 (function (global) {
   'use strict';
@@ -160,6 +168,19 @@
     if (box) box.hidden = true;
   }
 
+  /* ---------- 取一个 json，取不到就返回 null ---------- */
+  async function tryJson(name) {
+    try {
+      // 加时间戳：CDN 和浏览器缓存可能还留着旧的，问一次新的最稳
+      const r = await fetch(name + '?_=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) return null;
+      const j = await r.json();
+      return (j && typeof j === 'object' && !Array.isArray(j)) ? j : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   /* ---------- 主入口：拿到课程数据 ---------- */
   async function load() {
     // ① 单文件模式：数据已经在页面里了
@@ -169,25 +190,75 @@
       return d;
     }
 
-    // ② 明文 data.json（没设密码时）
-    try {
-      const r = await fetch('data.json', { cache: 'no-store' });
-      if (r.ok) {
-        const d = await r.json();
-        if (d && d.episodes && d.episodes.length) return d;
-      }
-    } catch {}
+    // ① 明文 data.json + 门口密码 gate.json（平时用这个，最先试）
+    //    只挡门口，爬虫和随手点进来的人进不去；铁了心的人还是能直接下 data.json
+    const gate = await tryJson('gate.json');
+    if (gate && gate.hash) await gateLoop(gate);
 
-    // ③ 密文 data.enc
-    try {
-      const r = await fetch('data.enc', { cache: 'no-store' });
-      if (r.ok) {
-        const blob = await r.json();
-        return await unlockLoop(blob);
-      }
-    } catch {}
+    const plain = await tryJson('data.json');
+    if (plain && plain.episodes && plain.episodes.length) return plain;
 
+    // ② 整块加密的 data.enc —— 最高保密，改了密码要重新加密
+    //    （这种部署没有 data.json，所以走到这里说明是加密模式）
+    const enc = await tryJson('data.enc');
+    if (enc && enc.ct) return await unlockLoop(enc);
+
+    // ③ 什么都没有
     throw new Error('找不到课程数据');
+  }
+
+  /* ---------- 门口密码：只验指纹，不解密 ---------- */
+  async function checkGate(gate, password) {
+    if (!global.crypto || !crypto.subtle) {
+      throw new Error('这个环境不支持校验密码（需要 HTTPS 或 localhost）');
+    }
+    const base = await crypto.subtle.importKey(
+      'raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']
+    );
+    const bits = await crypto.subtle.deriveBits(
+      { name: 'PBKDF2', salt: b64ToBuf(gate.salt),
+        iterations: gate.iter || 100000, hash: 'SHA-256' },
+      base, 256
+    );
+    const got = b64OfBuf(new Uint8Array(bits));
+    // 长度一样才逐字比，避免 timing 泄漏（门口锁，做足不难）
+    const a = gate.hash, b = got;
+    if (a.length !== b.length) return false;
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return diff === 0;
+  }
+
+  function b64OfBuf(buf) {
+    let s = '';
+    for (let i = 0; i < buf.length; i++) s += String.fromCharCode(buf[i]);
+    return btoa(s);
+  }
+
+  /* ---------- 反复问密码，直到指纹对上 ---------- */
+  async function gateLoop(gate) {
+    let pw = '';
+    try { pw = localStorage.getItem(PW_KEY) || ''; } catch {}
+
+    let hint = '';
+    for (let tries = 0; tries < 8; tries++) {
+      if (!pw) {
+        closeLock();
+        pw = await askPassword(hint);
+      }
+      if (await checkGate(gate, pw)) {
+        try { localStorage.setItem(PW_KEY, pw); } catch {}
+        closeLock();
+        return;
+      }
+      try { localStorage.removeItem(PW_KEY); } catch {}
+      pw = '';
+      hint = '密码不对，再试一次';
+      showLockError(hint);
+      const box = document.getElementById('cpLock');
+      if (box) box.hidden = false;
+    }
+    throw new Error('密码试错次数太多');
   }
 
   /* ---------- 反复问密码直到正确 ---------- */

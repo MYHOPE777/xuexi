@@ -32,7 +32,7 @@
 - 转写结果按**内容指纹**缓存，改文件名、挪位置都不重转
 - 自动转码成浏览器能播的 MP4（支持 NVENC 显卡加速）
 - 批量选视频 / 选整个文件夹，自动认出每个文件是第几集
-- 内容可加密，打开要输密码，爬虫抓到也是乱码
+- 打开要输访问密码；需要真保密时可以把内容整块加密
 - PWA，装到主屏幕后离线可用
 
 ---
@@ -240,10 +240,16 @@ python package.py --out dist        # 打包成 300 KB 的静态站
 
 ## 部署
 
-打个包，传上去就行：
+先设个访问密码（不设也能用，只是谁拿到网址都能看）：
 
 ```bash
-python package.py --out dist --password "你的密码"
+python setpass.py 你的密码
+```
+
+然后打个包，传上去：
+
+```bash
+python package.py --out dist
 ```
 
 `dist/` 里只有几样东西：
@@ -251,11 +257,12 @@ python package.py --out dist --password "你的密码"
 ```
 index.html          review.html
 sw.js               manifest.webmanifest
-data.enc            robots.txt
-assets/             README.txt
+data.json           gate.json
+robots.txt          assets/
+README.txt
 ```
 
-合计 **300 KB 左右**。
+合计 **340 KB 左右**。
 
 放到哪都行：
 
@@ -275,6 +282,54 @@ python cos_deploy.py --prune      # 顺便删掉云端多余文件
 ```
 
 会按文件类型自动设好缓存头 —— `sw.js` 和 `data.json` 设 `no-cache`，图片设长缓存。
+
+### 改密码
+
+**一条命令：**
+
+```bash
+python setpass.py 你的密码 --push
+```
+
+`--push` = 顺便重新打包 + 传到 COS。不带它就是只改本地文件，等你自己打包。
+
+**它是怎么挡人的**
+
+```
+你输密码 → 浏览器拿密码算出一串指纹 → 跟 gate.json 里的指纹比
+一样 → 放进去；不一样 → 提示密码不对
+```
+
+密码本身**存都存不下来**，`gate.json` 里只有一坨算出来的乱码。看源码也看不出密码是什么。
+
+所以改密码只是换一个 **0.2 KB 的小文件**，跟课程数据一点关系都没有，几秒钟的事。
+
+> **它挡得住谁、挡不住谁**
+>
+> 挡得住：随手点进来的人、聊天记录里翻到链接的人、搜索引擎和爬虫。
+> 挡不住：知道 `data.json` 这个路径、会打开浏览器开发者工具的人 —— 他直接下那个文件就绕过去了。
+>
+> 课程内容不敏感，这样就够。真要连那种人也挡住，见下面「整块加密」。
+
+顺手验一下（会开真浏览器，输错一次、输对一次）：
+
+```bash
+python tools/e2e_password.py 你的密码 旧密码
+```
+
+> 已经在看的人不用管 —— 浏览器里存着旧密码，会先试一次、失败、自动清掉，然后弹出输入框让你输新的。
+
+### 想要更强的保密：整块加密
+
+```bash
+python package.py --password "密码"
+```
+
+这样 `data.json` 会被加密成 `data.enc`，**没有密码只能拿到一堆乱码**，知道路径也没用。
+
+代价：改密码必须重新加密整块数据（因为密钥是密码现算出来的），也就是重新打包 + 重新上传 180 KB。改一次不痛，经常改就烦。
+
+两种模式程序自动识别，不用配：有 `gate.json` 走门口密码，有 `data.enc` 走整块加密。
 
 ---
 
@@ -408,7 +463,9 @@ python serve.py --port 9000              # 换端口
 
 python package.py --out dist             # 打包静态站
 python package.py --single-file          # 单个 HTML，双击能用
-python package.py --password "xxx"       # 加密内容
+python setpass.py 你的密码               # 设访问密码
+python setpass.py 你的密码 --push        # 设密码 + 打包 + 上传，一条命令
+python package.py --password "xxx"       # 换个更狠的：整块加密
 ```
 
 ---
@@ -434,6 +491,7 @@ build.py            构建流水线：转码 → 转写 → 总结 → 写数据
 asr_cloud.py        云端语音识别（火山 / 硅基流 / OpenAI / Groq）
 serve.py            本地服务器（支持 Range，拖进度条要用）
 package.py          打包成静态站，可加密
+setpass.py          改访问密码（一条命令）
 publish.py          管理员一键：处理 + 校验 + 推送到 NAS
 cos_deploy.py       上传到腾讯云 COS
 
@@ -449,9 +507,28 @@ assets/
 
 data.json           课程数据（字幕 / 总结 / 卡片）
 data.demo.json      演示数据，没有课程时用它
+gate.json           访问密码的指纹（不是密码本身，可以随便看）
 pan.json            网盘下载地址（可选）
 prompt.md           生成总结的提示词
 tools/              排查和验证脚本
+```
+
+### 自检脚本
+
+改完东西，跑这几个确认没坏：
+
+```bash
+python tools/verify_content.py <密码>          # 线上的数据和密码对不对得上
+python tools/verify_lock.py                    # 字幕原文、音视频这些能不能被直接下载
+python tools/e2e_password.py <新密码> <旧密码>  # 真浏览器走一遍：旧密码被拒、新密码能进
+node   tools/test_crypto.js <密码>             # 整块加密模式下，两边算法对不对得上
+python tools/audit_public.py                   # 扫一遍要提交的文件，看有没有漏出去的密钥、密码
+```
+
+想测线上站点，加个环境变量：
+
+```bash
+E2E_BASE=https://你的域名 python tools/e2e_password.py <密码>
 ```
 
 ---
@@ -466,7 +543,7 @@ HEVC 编码 + QuickTime 容器的格式，只有苹果设备原生支持。
 跑 `python build.py` 会自动转成 H.264 的 MP4。
 
 **页面能打开但没字幕？**
-检查 `data.json` 是不是传上去了。用了 `--password` 的话，文件是 `data.enc`。
+检查 `data.json` 和 `gate.json` 是不是都传上去了。用了 `--password` 整块加密的话，是 `data.enc`。
 
 **更新了内容但用户看到的还是旧的？**
 `sw.js` 或 `data.json` 的缓存头没设 `no-cache`。用 `cos_deploy.py` 上传会自动设好。

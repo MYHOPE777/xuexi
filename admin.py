@@ -300,6 +300,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.api_process()
             if path == "/api/package":
                 return self.api_package()
+            if path == "/api/setpass":
+                return self.api_setpass()
             if path == "/api/deploy":
                 return self.api_deploy()
             if path == "/api/course-name":
@@ -417,15 +419,31 @@ class Handler(BaseHTTPRequestHandler):
     def api_package(self):
         body = self._json()
         out = body.get("out") or "dist"
-        pw = (body.get("password") or "").strip()
-        args = [sys.executable, "package.py", "--out", out]
-        if pw:
-            args += ["--password", pw]
+        gate = (body.get("password") or "").strip()   # 门口密码，平时用这个
+        enc = (body.get("encrypt") or "").strip()     # 整块加密，少用
+        args = ["package.py", "--out", out]
+        if gate:
+            args += ["--gate", gate]
+        if enc:
+            args += ["--password", enc]
         if body.get("single"):
             args.append("--single-file")
-        jid = run_deploy("打包", ["package.py", "--out", out]
-                         + (["--password", pw] if pw else [])
-                         + (["--single-file"] if body.get("single") else []))
+        jid = run_deploy("打包", args)
+        return self._send(200, {"ok": True, "job": jid})
+
+    # ── 改访问密码 ──
+    def api_setpass(self):
+        body = self._json()
+        pw = (body.get("password") or "").strip()
+        if body.get("off"):
+            args = ["setpass.py", "--off"]
+        elif pw:
+            args = ["setpass.py", pw]
+        else:
+            return self._err(400, "密码不能为空")
+        if body.get("push"):
+            args.append("--push")
+        jid = run_deploy("改访问密码", args)
         return self._send(200, {"ok": True, "job": jid})
 
     # ── 部署 ──

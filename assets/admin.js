@@ -591,8 +591,24 @@
     if (act === 'proofread') {
       return process(['proofread', 'summarize'], {});
     }
+    if (act === 'setpass') {
+      const pw = prompt('新的访问密码（留空 = 取消密码，谁点开都能看）', '');
+      if (pw === null) return;
+      const off = !pw.trim();
+      if (!confirm(off
+        ? '确定去掉访问密码？之后谁拿到网址都能看。'
+        : `把访问密码改成「${pw.trim()}」？\n\n会顺便重新打包 + 传到 COS，大概十几秒。`)) return;
+      try {
+        const j = await api('/api/setpass', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(off ? { off: true, push: true } : { password: pw.trim(), push: true }),
+        });
+        showJob(j.job, '改访问密码');
+      } catch (err) { toast('改密码失败：' + err.message); }
+      return;
+    }
     if (act === 'package') {
-      const pw = prompt('打包密码（留空 = 不加密）', '');
+      const pw = prompt('访问密码（留空 = 用现有的 gate.json；不填也不会加密内容）', '');
       if (pw === null) return;
       try {
         const j = await api('/api/package', {

@@ -25,6 +25,7 @@ cos.json
 # ══════════════════════════════════════════
 data.json
 data.enc
+gate.json
 01-字幕/
 asr_cache/
 _backup-*/
