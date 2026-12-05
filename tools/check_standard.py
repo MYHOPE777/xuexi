@@ -12,7 +12,10 @@ for s in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-import asr_cloud as A
+import asr_cloud as A  # noqa: E402
+import envfile  # noqa: E402
+
+envfile.load()
 
 
 def show(env, label):
@@ -64,14 +67,15 @@ else:
     print(f"  ✗ 还不能用标准版：{why}")
     print()
     print("  配法（阿里云控制台 → 对象存储 OSS）：")
-    print("    1. 建一个 Bucket（读写权限选「私有」就行，签名链接能读）")
+    print("    1. 建一个 Bucket，读写权限选「私有」（签名链接照样能读）")
     print("    2. 右上角头像 → AccessKey 管理 → 创建 AccessKey")
-    print("    3. 设环境变量：")
-    print('       setx OSS_ACCESS_KEY_ID     "LTAI..."')
-    print('       setx OSS_ACCESS_KEY_SECRET "xxxx"')
-    print('       setx OSS_BUCKET            "你的bucket名"')
-    print('       setx OSS_ENDPOINT          "oss-cn-hangzhou.aliyuncs.com"')
-    print("    4. 重开终端")
+    print("    3. 把四个值填进 keys.env：")
+    print("         OSS_ACCESS_KEY_ID=LTAI...")
+    print("         OSS_ACCESS_KEY_SECRET=...")
+    print("         OSS_BUCKET=你的bucket名")
+    print("         OSS_ENDPOINT=oss-cn-chengdu.aliyuncs.com")
+    print("       再把 ASR_TIER 改成 standard")
+    print("    4. 重跑一次本脚本确认")
 
 print()
 print("═" * 60)

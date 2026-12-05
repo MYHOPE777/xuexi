@@ -37,6 +37,14 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# 读 keys.env（密钥集中在那一个文件里，换机器拷一份就够）
+try:
+    sys.path.insert(0, HERE)
+    import envfile
+    envfile.load()
+except Exception:
+    pass
 DATA = os.path.join(HERE, "data.json")
 COURSE_DIR = os.path.join(HERE, "课程")
 

@@ -28,6 +28,14 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+# 读 keys.env（密钥集中在那一个文件里，换机器拷一份就够）
+try:
+    sys.path.insert(0, HERE)
+    import envfile
+    envfile.load()
+except Exception:
+    pass
 GATE_FILE = os.path.join(HERE, "gate.json")
 DIST_GATE = os.path.join(HERE, "dist", "gate.json")
 
