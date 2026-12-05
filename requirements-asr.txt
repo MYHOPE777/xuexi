@@ -1,0 +1,18 @@
+# ══════════════════════════════════════════
+#  本地语音识别（不用云端 API 时）
+#  pip install -r requirements-asr.txt
+#
+#  装完第一次跑会下载模型：
+#    medium 约 1.5 GB，small 约 500 MB
+#  模型存在 ~/.cache/huggingface
+# ══════════════════════════════════════════
+
+faster-whisper>=1.0.0     # 基于 CTranslate2 的 Whisper 实现
+
+# ── 有 NVIDIA 显卡的话，再装这两个（Windows / Linux）──
+# 不装会报 cublas64_12.dll not found
+#
+# nvidia-cublas-cu12>=12.0
+# nvidia-cudnn-cu12>=8.9
+#
+# Mac 用不上，Apple 芯片走 CPU 就行

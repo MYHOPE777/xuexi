@@ -1,0 +1,6 @@
+# ══════════════════════════════════════════
+#  内容加密 —— package.py --password 要用
+#  pip install -r requirements-crypto.txt
+# ══════════════════════════════════════════
+
+cryptography>=41.0.0      # PBKDF2 + AES-GCM

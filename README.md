@@ -39,21 +39,135 @@
 
 ## 快速开始
 
-```bash
-# 1. 装依赖
-pip install faster-whisper requests
+### 先装环境（一条命令）
 
-# 2. 把视频放进 courses/ 目录（什么格式都行，会转码）
-#    mkdir courses && cp 你的视频.mp4 courses/
+**Windows**
 
-# 3. 一条命令：转码 + 转写 + 生成总结
-python build.py --transcribe --summarize
-
-# 4. 打开看
-python serve.py --open
+```powershell
+powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
+**macOS / Linux**
+
+```bash
+chmod +x setup.sh && ./setup.sh
+```
+
+脚本会检查 Python、装 ffmpeg、建虚拟环境、装依赖，最后自动跑一次体检。
+
+### 然后开始用
+
+```bash
+# 网页管理后台（推荐，Windows / Mac 都一样）
+./run.sh admin          # Windows: .\run.ps1 admin
+
+# 或者纯命令行
+./run.sh build          # 转码 + 转写 + 总结
+./run.sh serve          # 起本地服务器看效果
+```
+
+第一步先把视频放进 `课程/` 目录（什么格式都行，会自动转码）。
+
 默认用**本地模型**转写，不需要任何 API key。想用云端就加 `--asr cloud`。
+
+---
+
+## 管理后台（推荐用这个）
+
+```bash
+python admin.py --open          # 或 .\run.ps1 admin / ./run.sh admin
+```
+
+浏览器打开 `http://127.0.0.1:8800`，**Windows 和 Mac 完全一样**，不用装别的东西。
+
+能做什么：
+
+| 功能 | 说明 |
+|---|---|
+| **上传视频** | 点「上传视频」或直接拖文件进来，支持多选 |
+| **一键处理** | 转码 → 转写 → 总结，实时看进度日志 |
+| **改标题** | 每集标题、课程名，点进去就能改 |
+| **改字幕** | 逐句编辑，点时间码还能调时间轴 |
+| **改总结** | 一句话总结、关键词、分段要点、易错点，增删改都行 |
+| **改导图** | 直接编辑 markmap 的 Markdown |
+| **改卡片** | 问答增删改 |
+| **改原始 JSON** | 想批量改的时候直接改 JSON，点「应用」 |
+| **打包 / 部署** | 菜单里一键打包成静态站、上传到 COS |
+
+改完按 **Ctrl+S** 保存，写回 `data.json`。
+
+> 只监听 `127.0.0.1`，外面访问不到。
+
+---
+
+## 换电脑怎么办
+
+依赖只有三样：**Python**、**ffmpeg**、几个 pip 包。
+
+### 拿到的项目拷过去
+
+```bash
+# 新电脑上
+git clone https://github.com/MYHOPE777/xuexi.git
+cd xuexi
+
+# 把视频放进去
+mkdir courses  # 或者用已有的目录
+
+# 装环境
+./setup.sh              # Mac
+.\setup.ps1             # Windows
+```
+
+### 环境体检
+
+```bash
+python doctor.py
+```
+
+它会逐项检查并告诉你缺什么，**缺什么直接给对应系统的安装命令**：
+
+```
+────────────────────────────────────────────────
+系统
+────────────────────────────────────────────────
+✓ 操作系统  macOS  (arm64)
+✓ Python    3.12.3
+
+────────────────────────────────────────────────
+ffmpeg（转码和抽音频要它）
+────────────────────────────────────────────────
+✗ 缺少 ffmpeg
+   → brew install ffmpeg
+
+────────────────────────────────────────────────
+Python 包
+────────────────────────────────────────────────
+✓ requests          2.34.2   (核心)
+✗ faster-whisper    没装      (本地识别) —— 可选
+   → pip install -r requirements-asr.txt
+```
+
+### 依赖清单
+
+| 文件 | 内容 | 什么时候要 |
+|---|---|---|
+| `requirements.txt` | `requests` | 必需 |
+| `requirements-crypto.txt` | `cryptography` | 要加密打包时 |
+| `requirements-asr.txt` | `faster-whisper` | 要本地识别时（约 200 MB） |
+| `requirements-cos.txt` | `cos-python-sdk-v5` | 要部署到腾讯云时 |
+
+### Windows / Mac 差异
+
+| | Windows | macOS |
+|---|---|---|
+| 装 ffmpeg | `winget install Gyan.FFmpeg` | `brew install ffmpeg` |
+| 虚拟环境路径 | `.venv\Scripts\python.exe` | `.venv/bin/python` |
+| 设环境变量 | `setx ASR_API_KEY "xxx"` | `echo 'export ASR_API_KEY="xxx"' >> ~/.zshrc` |
+| 快捷脚本 | `.\run.ps1 admin` | `./run.sh admin` |
+| 显卡加速 | CUDA（要装 `nvidia-cublas-cu12` + `nvidia-cudnn-cu12`） | 不用管，Apple 芯片走 CPU 够快 |
+
+**代码本身两边完全一样**，不用改任何东西。
 
 ---
 

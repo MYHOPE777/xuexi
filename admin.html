@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>课程管理后台</title>
+<link rel="stylesheet" href="assets/admin.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="brand">
+    <span class="logo">课程</span>
+    <input id="courseName" class="course-input" placeholder="课程名称" spellcheck="false">
+  </div>
+
+  <div class="top-actions">
+    <label class="btn btn-ghost" for="fileInput">📁 上传视频</label>
+    <input type="file" id="fileInput" accept="video/*,.mp4,.mov,.mkv,.m4v,.avi,.flv,.ts"
+           multiple hidden>
+
+    <button id="btnProcess" class="btn btn-primary">⚙ 处理</button>
+    <button id="btnSave" class="btn btn-save">💾 保存 <kbd>Ctrl+S</kbd></button>
+    <button id="btnMore" class="btn btn-ghost">⋯</button>
+  </div>
+</header>
+
+<div class="layout">
+
+  <!-- ═══ 左：集列表 ═══ -->
+  <aside class="side">
+    <div class="side-head">
+      <span id="epCount">0 集</span>
+      <button id="btnNewEp" class="mini" title="手动加一集">＋</button>
+    </div>
+    <ul id="epList" class="ep-list"></ul>
+
+    <div class="side-sec">
+      <div class="side-title">视频文件 <span id="vidCount" class="dim"></span></div>
+      <ul id="vidList" class="vid-list"></ul>
+    </div>
+  </aside>
+
+  <!-- ═══ 右：编辑器 ═══ -->
+  <main class="main">
+    <div id="empty" class="empty">
+      <div class="empty-icon">📚</div>
+      <p>左边选一集开始编辑</p>
+      <p class="dim">或者点右上角「上传视频」，然后点「处理」</p>
+    </div>
+
+    <div id="editor" hidden>
+      <div class="ep-head">
+        <input id="epTitle" class="title-input" placeholder="这一集的标题" spellcheck="false">
+        <div class="ep-meta">
+          <span id="epId" class="badge"></span>
+          <span id="epDur" class="badge dim"></span>
+          <button id="btnDelEp" class="mini danger" title="删掉这一集">删除</button>
+        </div>
+      </div>
+
+      <nav class="tabs">
+        <button class="tab active" data-tab="subs">字幕 <b id="cntSubs">0</b></button>
+        <button class="tab" data-tab="sum">总结 <b id="cntSum">0</b></button>
+        <button class="tab" data-tab="map">导图</button>
+        <button class="tab" data-tab="cards">卡片 <b id="cntCards">0</b></button>
+        <button class="tab" data-tab="raw">JSON</button>
+      </nav>
+
+      <!-- 字幕 -->
+      <section class="pane active" id="pane-subs">
+        <div class="pane-tools">
+          <input id="subsFilter" class="search" placeholder="搜索字幕…" spellcheck="false">
+          <span class="dim" id="subsHint">点文本即可编辑</span>
+        </div>
+        <div id="subsList" class="subs"></div>
+      </section>
+
+      <!-- 总结 -->
+      <section class="pane" id="pane-sum">
+        <label class="field">
+          <span>一句话总结</span>
+          <input id="aiOneLine" class="input" spellcheck="false">
+        </label>
+
+        <div class="field">
+          <span>关键词（逗号分隔）</span>
+          <input id="aiKeywords" class="input" spellcheck="false">
+        </div>
+
+        <div class="field">
+          <div class="field-head">
+            <span>分段要点</span>
+            <button id="btnAddSec" class="mini">＋ 加一段</button>
+          </div>
+          <div id="secList" class="sec-list"></div>
+        </div>
+
+        <div class="field">
+          <div class="field-head">
+            <span>易错点</span>
+            <button id="btnAddPit" class="mini">＋ 加一条</button>
+          </div>
+          <div id="pitList" class="pit-list"></div>
+        </div>
+      </section>
+
+      <!-- 导图 -->
+      <section class="pane" id="pane-map">
+        <div class="pane-tools">
+          <span class="dim">markmap 的 Markdown 语法，# 是层级</span>
+        </div>
+        <textarea id="mindmap" class="code" spellcheck="false" rows="24"></textarea>
+      </section>
+
+      <!-- 卡片 -->
+      <section class="pane" id="pane-cards">
+        <div class="pane-tools">
+          <span class="dim">问答卡片，可以导出成 Anki CSV</span>
+          <button id="btnAddCard" class="mini">＋ 加一张</button>
+        </div>
+        <div id="cardList" class="cards"></div>
+      </section>
+
+      <!-- 原始 JSON -->
+      <section class="pane" id="pane-raw">
+        <div class="pane-tools">
+          <span class="dim">直接改 JSON，点下面的按钮应用</span>
+          <button id="btnApplyRaw" class="mini">应用</button>
+        </div>
+        <textarea id="rawJson" class="code" spellcheck="false" rows="28"></textarea>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- ═══ 进度面板 ═══ -->
+<div id="jobPanel" class="job-panel" hidden>
+  <div class="job-head">
+    <span id="jobLabel">处理中…</span>
+    <button id="jobClose" class="mini">收起</button>
+  </div>
+  <div class="job-bar"><div id="jobFill" class="job-fill"></div></div>
+  <pre id="jobLog" class="job-log"></pre>
+</div>
+
+<!-- ═══ 更多菜单 ═══ -->
+<div id="moreMenu" class="menu" hidden>
+  <button data-act="process-all">处理全部集</button>
+  <button data-act="process-new">只处理没字幕的</button>
+  <button data-act="proofread">校对错别字</button>
+  <hr>
+  <button data-act="package">打包静态站</button>
+  <button data-act="deploy">部署到 COS</button>
+  <hr>
+  <button data-act="export-json">导出 data.json</button>
+  <button data-act="reload">重新读数据</button>
+</div>
+
+<!-- ═══ 上传队列 ═══ -->
+<div id="uploadPanel" class="upload-panel" hidden>
+  <div class="job-head">
+    <span id="upTitle">上传中…</span>
+    <button id="upClose" class="mini">关闭</button>
+  </div>
+  <div id="upList" class="up-list"></div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="assets/admin.js"></script>
+</body>
+</html>

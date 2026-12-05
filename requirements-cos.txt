@@ -1,0 +1,8 @@
+# ══════════════════════════════════════════
+#  部署到腾讯云 COS —— cos_deploy.py 要用
+#  pip install -r requirements-cos.txt
+# ══════════════════════════════════════════
+
+# 注意：包名和 import 名不一样
+#   pip 装 cos-python-sdk-v5  →  import qcloud_cos
+cos-python-sdk-v5>=1.9.30

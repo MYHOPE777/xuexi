@@ -1,0 +1,14 @@
+# ══════════════════════════════════════════
+#  核心依赖 —— 运行 build.py / serve.py / admin.py 必需
+#  pip install -r requirements.txt
+# ══════════════════════════════════════════
+
+requests>=2.31.0          # 调云端语音识别、大模型接口
+
+# 以下是可选的，按需要装（见 requirements-*.txt）
+
+# ── 本地语音识别 ──
+# pip install -r requirements-asr.txt
+
+# ── 部署到腾讯云 COS ──
+# pip install -r requirements-cos.txt
