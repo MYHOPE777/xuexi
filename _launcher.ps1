@@ -139,22 +139,20 @@ function Do-Action {
         }
         '8' {
             Write-Host ''
-            Write-Host '  视频在百度网盘里、本机硬盘又小的话，这一步能自动干完：' -ForegroundColor DarkGray
-            Write-Host '  下载 → 转 mp4 → 删掉本地 mov → mp4 传回原目录 → 下一个' -ForegroundColor DarkGray
+            Write-Host '  把整个文件夹的 mov 批量转成 mp4，按原目录分好，转完删掉 mov。' -ForegroundColor DarkGray
+            Write-Host '  转好的直接拖回网盘对应文件夹就行。' -ForegroundColor DarkGray
             Write-Host ''
-            Write-Host '  1 = 本机文件夹（网盘客户端的下载目录）'
-            Write-Host '  2 = 百度网盘（要先装 bypy 并登录一次）'
-            $b = Read-Host '  选哪个（直接回车 = 1）'
+            $src = Read-Host '  要转哪个文件夹（比如 D:\微客千川2）'
+            if (-not $src) { return }
+            $out = Read-Host '  转好的放哪（直接回车 = 程序目录下的 转码完成）'
             Write-Host ''
-            if ($b -eq '2') {
-                $src = Read-Host '  网盘目录（在「我的应用数据/bypy」下面，直接回车 = 根目录）'
-                if (-not $src) { $src = '/' }
-                Py baidu_convert.py --src $src --backend bypy
-            } else {
-                $src = Read-Host '  本机文件夹路径（网盘客户端的下载目录）'
-                if (-not $src) { return }
-                Py baidu_convert.py --src $src --backend local
-            }
+            Write-Host '  画质：1 = 1080p 原样（大一点）   2 = 720p 省一半多'
+            $q = Read-Host '  选哪个（直接回车 = 1）'
+            Write-Host ''
+            $argv = @('batch_convert.py', '--src', $src)
+            if ($out) { $argv += @('--out', $out) }
+            if ($q -eq '2') { $argv += @('--height', '720', '--crf', '26') }
+            Py @argv
         }
         '9' {
             Write-Host ''

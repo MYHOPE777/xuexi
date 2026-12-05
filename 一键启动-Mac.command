@@ -110,22 +110,20 @@ do_action() {
       ;;
     8)
       echo
-      echo "  视频在百度网盘里、本机硬盘又小的话，这一步能自动干完："
-      echo "  下载 → 转 mp4 → 删掉本地 mov → mp4 传回原目录 → 下一个"
+      echo "  把整个文件夹的 mov 批量转成 mp4，按原目录分好，转完删掉 mov。"
+      echo "  转好的直接拖回网盘对应文件夹就行。"
       echo
-      echo "  1 = 本机文件夹（网盘客户端的下载目录）"
-      echo "  2 = 百度网盘（要先装 bypy 并登录一次）"
-      read -r -p "  选哪个（直接回车 = 1）： " b
+      read -r -p "  要转哪个文件夹（比如 /Users/你/Movies/课程）： " src
+      [ -z "$src" ] && return 0
+      read -r -p "  转好的放哪（直接回车 = 程序目录下的 转码完成）： " out
       echo
-      if [ "$b" = "2" ]; then
-        read -r -p "  网盘目录（在「我的应用数据/bypy」下面，直接回车 = 根目录）： " src
-        [ -z "$src" ] && src="/"
-        "$PY" baidu_convert.py --src "$src" --backend bypy
-      else
-        read -r -p "  本机文件夹路径（网盘客户端的下载目录）： " src
-        [ -z "$src" ] && return 0
-        "$PY" baidu_convert.py --src "$src" --backend local
-      fi
+      echo "  画质：1 = 1080p 原样（大一点）   2 = 720p 省一半多"
+      read -r -p "  选哪个（直接回车 = 1）： " q
+      echo
+      argv=(batch_convert.py --src "$src")
+      [ -n "$out" ] && argv+=(--out "$out")
+      [ "$q" = "2" ] && argv+=(--height 720 --crf 26)
+      "$PY" "${argv[@]}"
       ;;
     9)
       echo

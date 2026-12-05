@@ -208,75 +208,59 @@ FFmpeg 要能在命令行直接调用（加进 PATH）。
 
 ---
 
-## 网盘里的 mov，转完再传回去
+## 批量转码，顺便按原目录分好
 
-视频在百度网盘里，本机硬盘又小，一趟一趟手点很烦。用 `baidu_convert.py`：
+原始视频是 mov（HEVC 编码，只有苹果能直接播），安卓和 Windows 打不开。
+`batch_convert.py` 把整批一起转掉：
 
 ```bash
-# 全自动：下载一个 → 转 mp4 → 删本地 mov → mp4 传回原目录 → 下一个
-python baidu_convert.py --src /课程/微客千川2 --backend bypy
-
 # 先看看它打算干啥，不动手
-python baidu_convert.py --src /课程/微客千川2 --backend bypy --dry
+python batch_convert.py --src "D:\微客千川2" --out "E:\转码完成" --dry
+
+# 真转
+python batch_convert.py --src "D:\微客千川2" --out "E:\转码完成" --height 720 --crf 26
 ```
 
-### 它一次只碰一个文件
+产物会**照搬原来的目录结构**，拖回网盘对应文件夹就行：
 
 ```
-① 看网盘里有没有同名 mp4   →  有就跳过（不会重复传）
-② 算空间够不够              →  不够就停，不塞满磁盘
-③ 下载这个 mov
-④ 转成 H.264 mp4（显卡加速）
-⑤ 校验：时长对不对、有没有视频流
-⑥ 上传回网盘原目录
-⑦ 核对云端大小              →  对不上就报错，原始 mov 不动
-⑧ 删本地 mov                →  空间还回来
+D:\微客千川2\微客老师话术线下课\框架憋单1 .mov
+        │
+        ▼
+E:\转码完成\微客老师话术线下课\框架憋单1.mp4
 ```
 
-**关键：转出来的 mp4 没在云端确认好之前，原始 mov 绝不删。**
-中途断了、断电了、网断了，重跑一次接着来，做过的不会重复做。
+### 每个文件都走这几步
 
-### 两种后端
-
-| | 要配什么 | 能看哪些目录 |
-|---|---|---|
-| `local`（默认） | 什么都不用配 | 本机任意文件夹 |
-| `bypy` | `pip install bypy`，再登录一次 | **只有「我的应用数据 / bypy」** |
-
-**`local` 怎么用**：网盘客户端的下载目录就是它。
-
-```bash
-# 客户端里把课程下载到 E:\网盘下载，然后：
-python baidu_convert.py --src "E:\网盘下载" --work "E:\网盘临时" --height 720 --crf 26
+```
+① 转码     HEVC 10bit → H.264 8bit（浏览器/安卓/Windows 都能播）
+② 校验     时长对不对、有没有视频流、编码是不是 h264
+③ 归档     按原目录结构放进输出目录
+④ 删 mov   校验过了才删 —— 没通过就留着，报错
 ```
 
-转好的 mp4 就躺在 `E:\网盘下载` 里，拖回网盘上传即可。
-
-**`bypy` 怎么用**（真正全自动）：
-
-```bash
-pip install bypy
-python -m bypy whoami      # 第一次：浏览器授权 → 粘回授权码
-python baidu_convert.py --src /课程/微客千川2 --backend bypy
-```
-
-> ⚠️ bypy 只能看到网盘里 **`我的应用数据 / bypy`** 这个目录。
-> 课程不在里面的话，先在网盘里把它挪进去（服务端移动，不耗流量）。
+**校验没过、转码出错、中途断电，原始 mov 一律不动。** 重跑一次接着来，
+已经转好的（输出目录里已有同名 mp4）会直接跳过。
 
 ### 常用参数
 
 ```bash
---height 720 --crf 26     # 更小，课程录屏够用（默认 1080 / 23）
---delete-cloud-mov        # 云端那份 mov 也删掉（默认只删本地的）
---fast                    # 转完立刻删 mov，不等上传
---keep-mp4                # 本地 mp4 留着
+--height 720 --crf 26     # 更小。课程录屏 720p 完全够（默认 1080 / 23）
+--in-place                # 不另建目录，mp4 直接放 mov 旁边
+--flat                    # 全放输出目录根下，不分层
+--keep-mov                # 原始 mov 不删（先试一批的时候用）
+--force                   # 输出已经存在也重新转
 --limit 1                 # 先试一个
---match 框架              # 只处理文件名含「框架」的
---work D:\临时            # 临时目录换到空间大的盘
+--match 框架              # 只处理路径含「框架」的
+--cpu                     # 强制 CPU 转（默认有 N 卡就用显卡，快 5~10 倍）
 ```
 
-> 为什么默认要「先上传、后删 mov」：转出来的东西万一有问题，原始 mov 还在。
-> 想省空间就加 `--fast`，代价是原片早点没。
+### 大概能小多少
+
+1080p 原始约 8.8 Mbps。转成 **720p / crf 26** 通常能到原来的 **1/3 左右**，
+字还看得清。`--height 1080 --crf 23` 则更接近原画质，体积大概剩 7 成。
+
+> 转码是不可逆的：想以后还能重新转更高画质，就别删原始 mov（加 `--keep-mov`）。
 
 ---
 
@@ -541,7 +525,7 @@ python build.py --web-height 720 --crf 26  # 转成 720p 省空间
 python serve.py --open                   # 起本地服务器
 python serve.py --port 9000              # 换端口
 
-python baidu_convert.py --src D:\网盘下载 --backend local   # mov 转 mp4 再传回去
+python batch_convert.py --src "D:\微客千川2" --out "E:\转码完成"  # 批量转码 + 分类
 python package.py --out dist             # 打包静态站
 python package.py --single-file          # 单个 HTML，双击能用
 python setpass.py 你的密码               # 设访问密码
@@ -571,7 +555,7 @@ python package.py --password "xxx"       # 换个更狠的：整块加密
 build.py            构建流水线：转码 → 转写 → 总结 → 写数据
 asr_cloud.py        云端语音识别（火山 / 硅基流 / OpenAI / Groq）
 serve.py            本地服务器（支持 Range，拖进度条要用）
-baidu_convert.py    网盘 mov → mp4 往返（下载/转码/删除/回传）
+batch_convert.py    批量 mov → mp4，按原目录分好，可删原片
 package.py          打包成静态站，可加密
 setpass.py          改访问密码（一条命令）
 publish.py          管理员一键：处理 + 校验 + 推送到 NAS
