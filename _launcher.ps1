@@ -61,6 +61,7 @@ $MENU = @(
     @{ k = '5'; t = '打包成网站';   d = '生成 dist\ 文件夹' }
     @{ k = '6'; t = '上传到服务器'; d = '传到腾讯云 COS' }
     @{ k = '7'; t = '改访问密码';   d = '改完自动打包上传' }
+    @{ k = '8'; t = '网盘转码';     d = '网盘里的 mov 转 mp4 再传回去' }
     @{ k = '9'; t = '装依赖';       d = '新电脑上第一次用先跑这个' }
 )
 
@@ -135,6 +136,25 @@ function Do-Action {
             $np = Read-Host '  新的访问密码（直接回车 = 取消）'
             if (-not $np) { return }
             Py setpass.py $np --push
+        }
+        '8' {
+            Write-Host ''
+            Write-Host '  视频在百度网盘里、本机硬盘又小的话，这一步能自动干完：' -ForegroundColor DarkGray
+            Write-Host '  下载 → 转 mp4 → 删掉本地 mov → mp4 传回原目录 → 下一个' -ForegroundColor DarkGray
+            Write-Host ''
+            Write-Host '  1 = 本机文件夹（网盘客户端的下载目录）'
+            Write-Host '  2 = 百度网盘（要先装 bypy 并登录一次）'
+            $b = Read-Host '  选哪个（直接回车 = 1）'
+            Write-Host ''
+            if ($b -eq '2') {
+                $src = Read-Host '  网盘目录（在「我的应用数据/bypy」下面，直接回车 = 根目录）'
+                if (-not $src) { $src = '/' }
+                Py baidu_convert.py --src $src --backend bypy
+            } else {
+                $src = Read-Host '  本机文件夹路径（网盘客户端的下载目录）'
+                if (-not $src) { return }
+                Py baidu_convert.py --src $src --backend local
+            }
         }
         '9' {
             Write-Host ''

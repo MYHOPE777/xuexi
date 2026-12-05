@@ -48,6 +48,7 @@ show_menu() {
   echo "    5. 打包成网站        生成 dist/ 文件夹"
   echo "    6. 上传到服务器      传到腾讯云 COS"
   echo "    7. 改访问密码        改完自动打包上传"
+  echo "    8. 网盘转码          网盘里的 mov 转 mp4 再传回去"
   echo "    9. 装依赖            新电脑上第一次用先跑这个"
   echo
   echo "    0. 退出"
@@ -106,6 +107,25 @@ do_action() {
       read -r -p "  新的访问密码（直接回车 = 取消）： " np
       [ -z "$np" ] && return 0
       "$PY" setpass.py "$np" --push
+      ;;
+    8)
+      echo
+      echo "  视频在百度网盘里、本机硬盘又小的话，这一步能自动干完："
+      echo "  下载 → 转 mp4 → 删掉本地 mov → mp4 传回原目录 → 下一个"
+      echo
+      echo "  1 = 本机文件夹（网盘客户端的下载目录）"
+      echo "  2 = 百度网盘（要先装 bypy 并登录一次）"
+      read -r -p "  选哪个（直接回车 = 1）： " b
+      echo
+      if [ "$b" = "2" ]; then
+        read -r -p "  网盘目录（在「我的应用数据/bypy」下面，直接回车 = 根目录）： " src
+        [ -z "$src" ] && src="/"
+        "$PY" baidu_convert.py --src "$src" --backend bypy
+      else
+        read -r -p "  本机文件夹路径（网盘客户端的下载目录）： " src
+        [ -z "$src" ] && return 0
+        "$PY" baidu_convert.py --src "$src" --backend local
+      fi
       ;;
     9)
       echo
