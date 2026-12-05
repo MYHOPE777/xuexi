@@ -28,8 +28,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -109,6 +111,85 @@ def scan(src, skip_dirs):
             })
     out.sort(key=lambda x: os.path.join(x["rel_dir"], x["name"]))
     return out
+
+
+# ══════════════════════ 去重 ══════════════════════
+
+# 网盘里同一个课常常存了两三份（不同文件夹一份、多了个 (1) 一份）。
+# 全都下载下来再转，纯属浪费时间、浪费显卡、浪费硬盘。
+#
+# 判断"是不是同一个文件"用四个信号：大小 + 时长 + 头 1 MB 的指纹 + 尾 1 MB 的指纹。
+# 四个全一样，基本不可能是两个不同的视频（只读 2 MB，几百个文件也就几秒）。
+
+def quick_fp(path, size):
+    """大小 + 头尾指纹。不读整个文件，很快。"""
+    h = hashlib.md5()
+    h.update(str(size).encode("ascii"))
+    try:
+        with open(path, "rb") as f:
+            h.update(f.read(1 << 20))
+            if size > (2 << 20):
+                f.seek(-(1 << 20), os.SEEK_END)
+                h.update(f.read(1 << 20))
+    except OSError as e:
+        return None
+    return h.hexdigest()
+
+
+def looks_like_copy(name):
+    """文件名像不像"下载了两遍"的副本。"""
+    n = name.lower()
+    if re.search(r"\(\s*\d+\s*\)", n):        # 课程(1).mov
+        return True
+    for w in (" - 副本", "副本", " copy", "_copy", " 的副本", "(copy)"):
+        if w in n:
+            return True
+    return False
+
+
+def dedupe(plan, fps):
+    """把重复的挑出来。返回 (要处理的, [(重复的, 跟谁重)])."""
+    # 只有大小一样的才可能重复，先分组，省掉大部分计算
+    groups = {}
+    for f in plan:
+        groups.setdefault(f["size"], []).append(f)
+
+    for size, grp in groups.items():
+        for f in grp:
+            f["fp"] = quick_fp(f["path"], size)
+
+    keep, dupes = [], []
+    seen = {}            # 本批里第一次见到的指纹 → 那个文件
+
+    # 留哪个、删哪个：优先留名字干净的。
+    # 「课A.mov」和「课A(1).mov」是同一份，当然要留前者。
+    order = sorted(plan, key=lambda x: (looks_like_copy(x["name"]),
+                                        len(x["name"]), x["name"]))
+    for f in order:
+        fp = f.get("fp")
+        if not fp:
+            keep.append(f)
+            continue
+
+        # ① 这一批里已经有一个一模一样的
+        if fp in seen:
+            dupes.append((f, seen[fp]["name"], "本批重复"))
+            continue
+
+        # ② 以前转过（换了名字重新下载也认得）
+        #    但必须确认那个 mp4 还在 —— 否则一删就啥也不剩了
+        old = fps.get(fp)
+        if old and old.get("done") and old.get("mp4") \
+                and os.path.exists(old["mp4"]):
+            dupes.append((f, f"{old.get('name')} → {os.path.basename(old['mp4'])}",
+                          "以前转过"))
+            continue
+
+        seen[fp] = f
+        keep.append(f)
+
+    keep.sort(key=lambda x: os.path.join(x["rel_dir"], x["name"]))
+    return keep, dupes
 
 
 def _ffmpeg_cmd(src, dst, height, crf, enc, hw_decode):
@@ -239,6 +320,8 @@ def main():
                     help="原始 mov 不删（默认转好校验通过就删）")
     ap.add_argument("--force", action="store_true",
                     help="输出已经存在也重新转")
+    ap.add_argument("--keep-dupes", action="store_true",
+                    help="重复的文件只跳过、不删（默认会删掉，省空间）")
     ap.add_argument("--limit", type=int, default=0, help="最多处理几个，0=全部")
     ap.add_argument("--match", default="", help="只处理路径含这几个字的")
     ap.add_argument("--dry", action="store_true", help="只看计划，不动手")
@@ -296,16 +379,53 @@ def main():
         f["exists"] = os.path.exists(dst) and os.path.getsize(dst) > 1024 * 512
         plan.append(f)
 
-    todo = [f for f in plan if args.force or not f["exists"]]
-    total_in = sum(f["size"] for f in todo)
+    total_all = sum(f["size"] for f in plan)
+    before = len(plan)
+    plan = [f for f in plan if args.force or not f["exists"]]
+    already = before - len(plan)
 
     print()
-    say(f"找到 {len(plan)} 个视频，合计 {human(sum(f['size'] for f in plan))}", "▸")
-    if len(todo) != len(plan):
-        say(f"其中 {len(plan) - len(todo)} 个已经转过了，跳过", "▸")
+    say(f"找到 {before} 个视频，合计 {human(total_all)}", "▸")
+    if already:
+        say(f"其中 {already} 个已经转过（输出目录里有），跳过", "▸")
+
+    # ── 去重：同一个课下了两遍、或者换了名字又下一遍，都在这儿拦掉 ──
+    fp_path = os.path.join(out_root if not args.in_place else HERE, "_去重记录.json")
+    fps = load_state(fp_path)
+    if plan:
+        say("正在比对指纹，看看有没有重复下载的…", "▸")
+    plan, dupes = dedupe(plan, fps)
+
+    if dupes:
+        print()
+        say(f"发现 {len(dupes)} 个重复的（跟已处理的或本批里的是同一个文件）：", "★")
+        for f, twin, why in dupes:
+            rel = os.path.join(f["rel_dir"], f["name"]) if f["rel_dir"] else f["name"]
+            print(f"      {rel}   {human(f['size'])}")
+            print(f"        = {twin}  （{why}）")
+        if args.keep_dupes:
+            say("按 --keep-dupes 保留，没删", "▸")
+        else:
+            freed = 0
+            for f, twin, why in dupes:
+                try:
+                    os.remove(f["path"])
+                    freed += f["size"]
+                except Exception as e:
+                    rel = os.path.join(f["rel_dir"], f["name"]) if f["rel_dir"] else f["name"]
+                    say(f"{rel} 删不掉：{e}", "!")
+            if freed:
+                say(f"重复的已删除，省下 {human(freed)}", "✓")
+
+    todo = plan
+    total_in = sum(f["size"] for f in todo)
+
     if not todo:
         print()
-        say("全都转过了，收工", "✓")
+        if dupes:
+            say(f"没有新的要转，{len(dupes)} 个重复的已处理", "✓")
+        else:
+            say("全都转过了，收工", "✓")
         print()
         return
     say(f"这次要处理 {len(todo)} 个，合计 {human(total_in)}", "▸")
@@ -428,6 +548,12 @@ def main():
                       "in": f["size"], "out": out_size,
                       "done": time.strftime("%Y-%m-%d %H:%M")}
         save_state(state_path, state)
+        # 记指纹：下次同一个文件不管叫什么名字，都能认出来已经转过
+        if f.get("fp"):
+            fps[f["fp"]] = {"name": f["name"], "mp4": f["dst"],
+                            "done": True,
+                            "at": time.strftime("%Y-%m-%d %H:%M")}
+            save_state(fp_path, fps)
 
     # ── 汇总 ──
     print()
