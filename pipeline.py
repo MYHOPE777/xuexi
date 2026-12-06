@@ -102,7 +102,7 @@ def free_gb(path):
 
 # ══════════════════════ 每一步 ══════════════════════
 
-def step_convert(src, dst, info, args, enc):
+def step_convert(src, dst, info, args, enc, quiet=False):
     """① 变成能播的 mp4。返回 (成功吗, 说明, 是不是白拷的)."""
     action = BC.choose_action(info, "full")     # Web 版只认 full
     if args.shrink and (info.get("height") or 0) > args.height:
@@ -110,7 +110,8 @@ def step_convert(src, dst, info, args, enc):
     if (info.get("vcodec") or "").lower() not in ("h264", "hevc"):
         action = "encode"
 
-    ok, note = BC.transcode(src, dst, args.height, args.crf, enc, info, action)
+    ok, note = BC.transcode(src, dst, args.height, args.crf, enc, info,
+                            action, quiet=quiet)
     if not ok:
         return False, note, False
 
@@ -149,6 +150,114 @@ def step_ai(cues, title, args):
     return B.make_ai(cues, title, cfg)
 
 
+def _paths_of(f, out_root):
+    """一个源文件 → (相对路径, 目标 mp4 路径)"""
+    rel = os.path.join(f["rel_dir"], f["name"]) if f["rel_dir"] else f["name"]
+    dst = (os.path.join(out_root, f["rel_dir"], f["stem"] + ".mp4")
+           if f["rel_dir"] else os.path.join(out_root, f["stem"] + ".mp4"))
+    return rel, dst
+
+
+def prewarm(files, args, out_root, enc, cache_path, cache):
+    """先并发把重的活干完：转码 → 识别 → 整理。
+
+    为什么这么排：
+        转码吃显卡、识别和整理只是等云端，两个阶段互不抢资源。
+        先全转完（同时 2 路），再全识别（同时 4 路），
+        总时间从「一个个排队」变成「取最慢的那批」。
+    结果写进 _识别缓存.json，主循环直接拿来用，不用重算。
+    """
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    lock = threading.Lock()
+
+    def flush_cache():
+        tmp = cache_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(cache, fh, ensure_ascii=False)
+        os.replace(tmp, cache_path)
+
+    # ── 阶段 A：并发转码 ──
+    todo = []
+    for f in files:
+        rel, dst = _paths_of(f, out_root)
+        if (os.path.exists(dst) and os.path.getsize(dst) > 1024 * 512
+                and not args.force):
+            continue
+        todo.append((rel, f, dst))
+
+    if todo:
+        print()
+        say(f"① 并发转码 {len(todo)} 个（{args.jobs} 路，{args.height}p "
+            f"crf {args.crf}）…", "▸")
+        t0 = time.time()
+
+        def conv(rel, f, dst):
+            info = BC.probe_v(f["path"])
+            os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+            tmp = dst + ".part"
+            ok, note, _ = step_convert(f["path"], tmp, info, args, enc, quiet=True)
+            if not ok:
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+                return rel, False, note
+            os.replace(tmp, dst)
+            return rel, True, note
+
+        with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
+            futs = {ex.submit(conv, *x): x for x in todo}
+            for n, fu in enumerate(as_completed(futs), 1):
+                rel, ok, note = fu.result()
+                mark = "✓" if ok else "✗"
+                say(f"[{n}/{len(todo)}] {rel[-40:]:<42} {note}", mark)
+        say(f"转码阶段完成，{time.time()-t0:.0f} 秒", "✓")
+
+    # ── 阶段 B：并发识别 + 整理 ──
+    if args.no_asr:
+        return
+    todo = []
+    for f in files:
+        rel, dst = _paths_of(f, out_root)
+        if rel in cache and cache[rel].get("cues"):
+            continue
+        if not os.path.exists(dst):
+            continue
+        todo.append((rel, f, dst))
+
+    if not todo:
+        return
+    print()
+    say(f"② 并发识别 {len(todo)} 个（{args.asr_jobs} 路）…", "▸")
+    t0 = time.time()
+
+    def asr_ai(rel, f, dst):
+        try:
+            cues, note = step_asr(dst, args)
+        except Exception as e:
+            return rel, 0, f"识别失败 {e}"
+        ai = {}
+        if cues and not args.no_ai:
+            try:
+                ai = step_ai(cues, f["stem"], args)
+            except Exception as e:
+                note += f"／整理失败 {e}"
+        with lock:
+            cache[rel] = {"cues": cues, "ai": ai, "at": time.strftime("%m-%d %H:%M")}
+        flush_cache()
+        return rel, len(cues), note
+
+    with ThreadPoolExecutor(max_workers=max(1, args.asr_jobs)) as ex:
+        futs = {ex.submit(asr_ai, *x): x for x in todo}
+        for n, fu in enumerate(as_completed(futs), 1):
+            rel, n_cues, note = fu.result()
+            mark = "✓" if n_cues else "✗"
+            say(f"[{n}/{len(todo)}] {rel[-40:]:<42} {n_cues} 句", mark)
+    say(f"识别阶段完成，{time.time()-t0:.0f} 秒", "✓")
+
+
 def step_feishu(ep, md, args, env):
     """④ 写飞书，一集一篇。返回页面链接。"""
     import feishu_doc as FD
@@ -174,8 +283,10 @@ def main():
     ap.add_argument("--out", default=os.path.join(HERE, "转码完成"),
                     help="转好的 mp4 放哪（默认 .\\转码完成）")
 
-    ap.add_argument("--height", type=int, default=1080)
-    ap.add_argument("--crf", type=int, default=23)
+    ap.add_argument("--height", type=int, default=720,
+                    help="输出高度，默认 720（课程视频够看，还快 2 倍）")
+    ap.add_argument("--crf", type=int, default=26,
+                    help="画质，数字越小越好越大，默认 26")
     ap.add_argument("--shrink", action="store_true",
                     help="顺便压到 --height（省空间）")
     ap.add_argument("--cpu", action="store_true", help="强制 CPU 转码")
@@ -194,6 +305,10 @@ def main():
     ap.add_argument("--force", action="store_true", help="做过的也重做")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--match", default="")
+    ap.add_argument("--jobs", type=int, default=2,
+                    help="同时转几个（默认 2）。显卡编码器能扛 2~3 个")
+    ap.add_argument("--asr-jobs", type=int, default=4,
+                    help="同时识别几个（默认 4）。识别是等云端，可以开多")
     ap.add_argument("--dry", action="store_true", help="只看计划")
 
     args = ap.parse_args()
@@ -234,8 +349,11 @@ def main():
     if args.match:
         files = [f for f in files
                  if args.match in os.path.join(f["rel_dir"], f["name"])]
-    files = [f for f in files if not args.force and
-             state.get(os.path.join(f["rel_dir"], f["name"]), {}).get("done") is not True]
+    # --force 的意思是「做过的也重做」，不是「什么都不做」。
+    # 原来写成 not args.force and ... 反了，加了 --force 反而一个文件都不处理。
+    files = [f for f in files
+             if args.force
+             or state.get(os.path.join(f["rel_dir"], f["name"]), {}).get("done") is not True]
     if args.limit:
         files = files[:args.limit]
 
@@ -291,6 +409,15 @@ def main():
     stats = {"ok": 0, "fail": 0, "skip": 0}
     t_all = time.time()
 
+    # 先把重的活并发干完，主循环只负责写数据
+    cache_path = os.path.join(out_root, "_识别缓存.json")
+    cache = load_json(cache_path, {})
+    prewarmed = False
+    if args.jobs > 1 or args.asr_jobs > 1:
+        prewarm(files, args, out_root, enc, cache_path, cache)
+        cache = load_json(cache_path, {})
+        prewarmed = True
+
     for i, f in enumerate(files, 1):
         rel = os.path.join(f["rel_dir"], f["name"]) if f["rel_dir"] else f["name"]
         stem = f["stem"]
@@ -324,7 +451,9 @@ def main():
         rec = state.get(rel) or {}
 
         # ── ① 转码 ──
-        if os.path.exists(dst) and os.path.getsize(dst) > 1024 * 512 and not args.force:
+        # 并发阶段刚转过的话，就别再转一遍了（--force 也已经在那里生效过了）
+        if (os.path.exists(dst) and os.path.getsize(dst) > 1024 * 512
+                and (prewarmed or not args.force)):
             say("mp4 已经在输出目录，跳过转码", "✓")
         else:
             tmp = dst + ".part"
@@ -344,20 +473,30 @@ def main():
 
         # ── ② 识别 ──
         cues = []
+        _hit = cache.get(rel) or {}
         if not args.no_asr:
-            try:
-                cues, note = step_asr(dst, args)
-                say(f"识别 {len(cues)} 句，{note}", "✓")
+            if _hit.get("cues"):
+                cues = _hit["cues"]
+                say(f"识别 {len(cues)} 句（用的是并发阶段的缓存）", "✓")
                 rec["cues"] = True
-            except Exception as e:
-                say(f"识别失败：{e}", "✗")
-                stats["fail"] += 1
-                continue
+            else:
+                try:
+                    cues, note = step_asr(dst, args)
+                    say(f"识别 {len(cues)} 句，{note}", "✓")
+                    rec["cues"] = True
+                except Exception as e:
+                    say(f"识别失败：{e}", "✗")
+                    stats["fail"] += 1
+                    continue
         save_json(state_path, state)
 
         # ── ③ 整理 ──
         ai = {}
-        if cues and not args.no_ai:
+        if cues and not args.no_ai and _hit.get("ai"):
+            ai = _hit["ai"]
+            say(f"整理已在缓存里：{ai.get('oneLine', '')[:28]}", "✓")
+            rec["ai"] = True
+        elif cues and not args.no_ai:
             try:
                 say("DeepSeek 整理中…", "▸")
                 ai = step_ai(cues, stem, args)
@@ -370,7 +509,10 @@ def main():
         # ── ④ 飞书 ──
         if args.feishu and cues:
             ep = {"id": f"{i:02d}", "stem": stem, "title": stem,
-                  "chapter": f["rel_dir"].split(os.sep)[0] if f["rel_dir"] else "",
+                  # 文件在源目录根下时用源目录名当章节，
+                # 不然「第一段」「第二段」这种名字会跟别的课撞
+                "chapter": (f["rel_dir"].split(os.sep)[0] if f["rel_dir"]
+                            else os.path.basename(os.path.abspath(args.src))),
                   "duration": info.get("duration", 0), "cues": cues, "ai": ai}
             try:
                 import feishu_doc as FD
@@ -389,7 +531,8 @@ def main():
             ep_j = {
                 "id": eid,
                 "title": stem,
-                "chapter": f["rel_dir"].split(os.sep)[0] if f["rel_dir"] else "",
+                "chapter": (f["rel_dir"].split(os.sep)[0] if f["rel_dir"]
+                            else os.path.basename(os.path.abspath(args.src))),
                 "video": rel_src,
                 "duration": round(info.get("duration", 0), 1),
                 # relpath 跨盘符会抛 ValueError（C: 和 E: 不算同一个盘）
