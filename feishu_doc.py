@@ -155,24 +155,66 @@ class Feishu:
         print()
         return total
 
-    def clear(self, doc):
-        """清空文档正文（留下一个空段落）。返回删了多少块。"""
+    # 块类型 -> 改内容时用的字段名
+    PATCH_KEY = {2: "update_text_elements", 3: "update_heading1_elements",
+                 4: "update_heading2_elements", 5: "update_heading3_elements",
+                 12: "update_bullet_elements", 13: "update_ordered_elements",
+                 14: "update_code_elements", 15: "update_quote_elements"}
+
+    def _patch_elements(self, doc, block, elements):
+        key = self.PATCH_KEY.get(block.get("block_type"))
+        if not key:
+            return False
+        j = self.call("PATCH",
+                      f"/docx/v1/documents/{doc}/blocks/{block['block_id']}",
+                      params={"document_revision_id": -1},
+                      json={key: {"elements": elements}})
+        return j.get("code") == 0
+
+    def replace_body(self, doc, blocks):
+        """把正文整段换成 blocks。
+
+        飞书不让把文档删空（会报 1770001 invalid param），所以留第一个块，
+        把它改成新的第一个块，剩下的往后追加。返回 (删了几个, 改了几个)。
+        """
         items = self.blocks(doc)
         page = next((b for b in items if b.get("block_type") == 1), None)
-        if not page:
-            return 0
-        kids = page.get("children") or []
+        kids = (page or {}).get("children") or []
+        by_id = {b["block_id"]: b for b in items}
+
+        removed = 0
+        if len(kids) > 1:
+            j = self.call(
+                "DELETE",
+                f"/docx/v1/documents/{doc}/blocks/{doc}/children/batch_delete",
+                params={"document_revision_id": -1},
+                json={"start_index": 1, "end_index": len(kids)})
+            if j.get("code") != 0:
+                raise SystemExit(f"  清空失败：{j.get('code')} {j.get('msg')}")
+            removed = len(kids) - 1
+
         if not kids:
-            return 0
-        n = len(kids)
-        j = self.call("DELETE",
-                      f"/docx/v1/documents/{doc}/blocks/{doc}/children/batch_delete",
-                      params={"document_revision_id": -1},
-                      json={"start_index": 0, "end_index": n})
-        if j.get("code") != 0:
-            raise SystemExit(f"  清空失败：{j.get('code')} {j.get('msg')}")
-        # 文档至少要留一个块，补一个空的
-        self.append(doc, [text_block("")])
+            self.append(doc, blocks)
+            return removed, 0
+
+        first = by_id.get(kids[0]) or {}
+        head = blocks[0]
+        if first.get("block_type") == head.get("block_type"):
+            key = HEAD_KEYS.get(head["block_type"]) or \
+                BODY_KEYS.get(head["block_type"]) or "text"
+            els = (head.get(key) or {}).get("elements") or []
+            if self._patch_elements(doc, first, els):
+                if len(blocks) > 1:
+                    self.append(doc, blocks[1:])
+                return removed, 1
+        # 类型对不上：把第一个块清空，然后全部往后追加
+        self._patch_elements(doc, first, [])
+        self.append(doc, blocks)
+        return removed, 0
+
+    def clear(self, doc):
+        """兼容老调用：把正文清空到一个空段落。"""
+        n, _ = self.replace_body(doc, [text_block("")])
         return n
 
     # ── 登记表：一集一篇，记住写过的，下次更新同一篇而不是新建 ──

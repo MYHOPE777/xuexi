@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""一条命令跑完全程：视频 → mp4 → 识别 → DeepSeek 整理 → 飞书一集一篇 → 删原视频
+
+    # 先看看要做什么
+    python pipeline.py --src "D:\\微客千川2" --out "E:\\转码完成" --dry
+
+    # 真跑（本地识别，不花识别费）
+    python pipeline.py --src "D:\\微客千川2" --out "E:\\转码完成" \
+        --hotword "话术 逼单 拉流 罗盘 千次 洗透 封单" --feishu
+
+每一步都可以单独跳过：
+    --no-asr        只转码，不识别
+    --no-ai         不调 DeepSeek
+    --no-feishu     不写飞书（默认就不写）
+    --keep-video    转好的原视频不删
+
+为什么默认删原视频：本机硬盘小，一个文件走完全程就不要了。
+想留着以后重识别，加 --keep-video。
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+try:
+    import envfile
+    envfile.load()
+except Exception:
+    pass
+
+import build as B                      # noqa: E402
+import batch_convert as BC             # noqa: E402
+
+
+def say(msg, tag="·"):
+    print(f"  {tag} {msg}", flush=True)
+
+
+def load_json(path, default):
+    if not os.path.exists(path):
+        return default
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return default
+
+
+def save_json(path, obj):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def free_gb(path):
+    p = os.path.abspath(path)
+    while p and not os.path.exists(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    import shutil
+    return shutil.disk_usage(p).free / (1024 ** 3)
+
+
+# ══════════════════════ 每一步 ══════════════════════
+
+def step_convert(src, dst, info, args, enc):
+    """① 变成能播的 mp4。返回 (成功吗, 说明, 是不是白拷的)."""
+    action = BC.choose_action(info, "full")     # Web 版只认 full
+    if args.shrink and (info.get("height") or 0) > args.height:
+        action = "encode"
+    if (info.get("vcodec") or "").lower() not in ("h264", "hevc"):
+        action = "encode"
+
+    ok, note = BC.transcode(src, dst, args.height, args.crf, enc, info, action)
+    if not ok:
+        return False, note, False
+
+    expect = (info.get("vcodec") or "").lower() if action == "remux" else "h264"
+    good, vnote = BC.verify(info.get("duration", 0) or 0, dst, expect)
+    if not good:
+        return False, vnote, False
+    return True, vnote, action == "remux"
+
+
+def step_asr(mp4, args):
+    """② 语音识别，本地跑，0 元。返回 cues。"""
+    import asr_funasr as AF
+    cues, note = AF.transcribe_funasr(
+        mp4, device=args.device, verbose=True, hotword=args.hotword)
+    return cues, note
+
+
+def step_ai(cues, title, args):
+    """③ DeepSeek 整理出结构。"""
+    import asr_cloud  # noqa: F401  确保环境准备好
+    cfg = {
+        "key": os.environ.get("LLM_API_KEY") or os.environ.get("DEEPSEEK_API_KEY", ""),
+        "base": os.environ.get("LLM_BASE_URL", "https://api.deepseek.com"),
+        "model": os.environ.get("LLM_MODEL", "deepseek-chat"),
+        "timeout": int(os.environ.get("LLM_TIMEOUT", "300")),
+    }
+    if not cfg["key"]:
+        raise RuntimeError("keys.env 里没有 LLM_API_KEY")
+
+    body = B.build_transcript_text(cues)
+    user = B.USER_PROMPT.format(ep=title, body=body)
+    last = None
+    for attempt in range(3):
+        try:
+            raw = B.llm_chat(B.SYS_PROMPT, user, cfg)
+            return B.normalize_ai(B.extract_json(raw))
+        except Exception as ex:
+            last = ex
+            time.sleep(2 + attempt * 3)
+    raise RuntimeError(f"DeepSeek 失败：{last}")
+
+
+def step_feishu(ep, md, args, env):
+    """④ 写飞书，一集一篇。返回页面链接。"""
+    import feishu_doc as FD
+
+    fs = FD.Feishu(env["FEISHU_APP_ID"], env["FEISHU_APP_SECRET"])
+    node = fs.wiki_node(env.get("FEISHU_WIKI_TOKEN", ""))
+    key = f"ep-{ep['id']}-{ep['stem']}"
+    title = ep["title"]
+
+    doc, node_token, created = fs.ensure_doc(
+        key, title, node["space_id"], node["node_token"])
+    blocks = FD.md_to_blocks(md)
+    fs.replace_body(doc, blocks)
+    return f"{env.get('FEISHU_DOMAIN', '')}/wiki/{node_token}", created
+
+
+# ══════════════════════ 主流程 ══════════════════════
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="视频 → mp4 → 识别 → 整理 → 飞书，一条命令跑完")
+    ap.add_argument("--src", required=True, help="视频目录（会钻进子目录）")
+    ap.add_argument("--out", default=os.path.join(HERE, "转码完成"),
+                    help="转好的 mp4 放哪（默认 .\\转码完成）")
+
+    ap.add_argument("--height", type=int, default=1080)
+    ap.add_argument("--crf", type=int, default=23)
+    ap.add_argument("--shrink", action="store_true",
+                    help="顺便压到 --height（省空间）")
+    ap.add_argument("--cpu", action="store_true", help="强制 CPU 转码")
+
+    ap.add_argument("--no-asr", action="store_true", help="不识别")
+    ap.add_argument("--no-ai", action="store_true", help="不调 DeepSeek")
+    ap.add_argument("--feishu", action="store_true", help="写飞书（一集一篇）")
+    ap.add_argument("--device", default="cpu", help="识别用 cpu 还是 cuda")
+    ap.add_argument("--hotword", default="",
+                    help="识别热词，空格分隔")
+
+    ap.add_argument("--keep-video", action="store_true", help="原视频不删")
+    ap.add_argument("--keep-mp4", action="store_true", help="转好的 mp4 也不留着")
+    ap.add_argument("--force", action="store_true", help="做过的也重做")
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--match", default="")
+    ap.add_argument("--dry", action="store_true", help="只看计划")
+
+    args = ap.parse_args()
+
+    if not B.have("ffmpeg") or not B.have("ffprobe"):
+        raise SystemExit("  没装 ffmpeg")
+
+    env = {}
+    if args.feishu:
+        try:
+            import envfile as EF
+            EF.load()
+        except Exception:
+            pass
+        env = {
+            "FEISHU_APP_ID": os.environ.get("FEISHU_APP_ID", ""),
+            "FEISHU_APP_SECRET": os.environ.get("FEISHU_APP_SECRET", ""),
+            "FEISHU_WIKI_TOKEN": os.environ.get("FEISHU_WIKI_TOKEN", ""),
+            "FEISHU_DOMAIN": os.environ.get("FEISHU_DOMAIN", ""),
+        }
+        if not env["FEISHU_APP_ID"] or not env["FEISHU_APP_SECRET"]:
+            raise SystemExit("  keys.env 里没有 FEISHU_APP_ID / FEISHU_APP_SECRET")
+
+    if not args.no_asr:
+        try:
+            import asr_funasr  # noqa: F401
+        except ImportError as e:
+            raise SystemExit(f"  本地识别装不上：{e}\n"
+                             f"    pip install funasr modelscope kaldi-native-fbank")
+
+    out_root = os.path.abspath(args.out)
+    os.makedirs(out_root, exist_ok=True)
+    state_path = os.path.join(out_root, "_流水线进度.json")
+    state = load_json(state_path, {})
+    enc = B.pick_encoder(args.cpu)
+
+    files = BC.scan(args.src, {os.path.basename(out_root)})
+    if args.match:
+        files = [f for f in files
+                 if args.match in os.path.join(f["rel_dir"], f["name"])]
+    files = [f for f in files if not args.force and
+             state.get(os.path.join(f["rel_dir"], f["name"]), {}).get("done") is not True]
+    if args.limit:
+        files = files[:args.limit]
+
+    print()
+    print("  " + "═" * 62)
+    print("  一条龙：转码 → 识别 → 整理 → 飞书")
+    print("  " + "═" * 62)
+    say(f"来源      {os.path.abspath(args.src)}")
+    say(f"输出      {out_root}（剩 {free_gb(out_root):.1f} GB）")
+    say(f"转码      {args.height}p crf {args.crf}"
+        f"{'（--shrink 会压）' if args.shrink else ''}"
+        f"  {'显卡' if enc == 'nvenc' else 'CPU'}")
+    say(f"识别      {'跳过（--no-asr）' if args.no_asr else f'本地 FunASR（{args.device}）'}")
+    say(f"整理      {'跳过（--no-ai）' if args.no_ai else 'DeepSeek'}")
+    say(f"飞书      {'写，一集一篇' if args.feishu else '跳过'}")
+    say(f"原视频    {'留着' if args.keep_video else '处理完就删'}")
+
+    if not files:
+        print()
+        say("没有要处理的，收工", "✓")
+        print()
+        return 0
+
+    total = sum(f["size"] for f in files)
+    print()
+    say(f"要处理 {len(files)} 个，合计 {total/(1024**3):.1f} GB", "▸")
+    for f in files:
+        info = BC.probe_v(f["path"])
+        act = "换壳" if BC.choose_action(info, "full") == "remux" else "重编码"
+        print(f"      {os.path.join(f['rel_dir'], f['name'])}")
+        print(f"        {BC.describe_codec(info)} {info.get('height', 0)}p "
+              f"→ {act}")
+
+    if args.dry:
+        print()
+        say("--dry：到此为止，没动手", "★")
+        print()
+        return 0
+
+    stats = {"ok": 0, "fail": 0}
+    t_all = time.time()
+
+    for i, f in enumerate(files, 1):
+        rel = os.path.join(f["rel_dir"], f["name"]) if f["rel_dir"] else f["name"]
+        stem = f["stem"]
+        dst = os.path.join(out_root, f["rel_dir"], stem + ".mp4") \
+            if f["rel_dir"] else os.path.join(out_root, stem + ".mp4")
+        os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+
+        print()
+        print("  " + "─" * 62)
+        say(f"[{i}/{len(files)}]  {rel}   {f['size']/(1024**2):.0f} MB", "★")
+
+        info = BC.probe_v(f["path"])
+        need = f["size"] * 2 / (1024 ** 3) + 1
+        if free_gb(out_root) < need:
+            say(f"空间不够：要 {need:.1f} GB，只剩 {free_gb(out_root):.1f} GB", "✗")
+            break
+
+        rec = state.get(rel) or {}
+
+        # ── ① 转码 ──
+        if os.path.exists(dst) and os.path.getsize(dst) > 1024 * 512 and not args.force:
+            say("mp4 已经在输出目录，跳过转码", "✓")
+        else:
+            tmp = dst + ".part"
+            ok, note, was_remux = step_convert(f["path"], tmp, info, args, enc)
+            if not ok:
+                say(f"转码失败：{note}", "✗")
+                try:
+                    os.remove(tmp)
+                except Exception:
+                    pass
+                stats["fail"] += 1
+                continue
+            os.replace(tmp, dst)
+            say(f"{'换壳' if was_remux else '转码'}完成  {note}", "✓")
+        rec["mp4"] = dst
+        save_json(state_path, state)
+
+        # ── ② 识别 ──
+        cues = []
+        if not args.no_asr:
+            try:
+                cues, note = step_asr(dst, args)
+                say(f"识别 {len(cues)} 句，{note}", "✓")
+                rec["cues"] = True
+            except Exception as e:
+                say(f"识别失败：{e}", "✗")
+                stats["fail"] += 1
+                continue
+        save_json(state_path, state)
+
+        # ── ③ 整理 ──
+        ai = {}
+        if cues and not args.no_ai:
+            try:
+                say("DeepSeek 整理中…", "▸")
+                ai = step_ai(cues, stem, args)
+                say(f"整理完成：{ai.get('oneLine', '')[:30]}", "✓")
+                rec["ai"] = True
+            except Exception as e:
+                say(f"整理失败：{e}", "!")
+        save_json(state_path, state)
+
+        # ── ④ 飞书 ──
+        if args.feishu and cues:
+            ep = {"id": f"{i:02d}", "stem": stem, "title": stem,
+                  "chapter": f["rel_dir"].split(os.sep)[0] if f["rel_dir"] else "",
+                  "duration": info.get("duration", 0), "cues": cues, "ai": ai}
+            try:
+                import feishu_doc as FD
+                md = FD.episode_markdown(ep, os.path.basename(os.path.abspath(args.src)))
+                url, created = step_feishu(ep, md, args, env)
+                say(f"{'新建' if created else '更新'}飞书文档  {url}", "✓")
+                rec["feishu"] = url
+            except Exception as e:
+                say(f"写飞书失败：{e}", "!")
+            save_json(state_path, state)
+
+        # ── ⑤ 删原视频 ──
+        if not args.keep_video:
+            try:
+                os.remove(f["path"])
+                say(f"原视频已删，省下 {f['size']/(1024**2):.0f} MB", "✓")
+            except Exception as e:
+                say(f"原视频没删掉：{e}", "!")
+
+        if not args.keep_mp4 and (rec.get("feishu") or args.no_asr):
+            # 已经上了飞书（或者根本没要文本），本地 mp4 也可以不要了
+            try:
+                os.remove(dst)
+                say("本地 mp4 也删了", "✓")
+            except Exception:
+                pass
+
+        rec["done"] = True
+        state[rel] = rec
+        save_json(state_path, state)
+        stats["ok"] += 1
+
+    print()
+    print("  " + "═" * 62)
+    print(f"  完成 {stats['ok']}   失败 {stats['fail']}   "
+          f"用了 {(time.time() - t_all)/60:.0f} 分钟")
+    print()
+
+    # 顺手写一份汇总，方便看哪些没上飞书
+    done = {k: v for k, v in state.items() if v.get("done")}
+    if done:
+        rows = []
+        for k, v in done.items():
+            rows.append({"文件": k, "飞书": v.get("feishu", ""),
+                         "有字幕": bool(v.get("cues")), "有总结": bool(v.get("ai"))})
+        p = os.path.join(out_root, "_汇总.json")
+        save_json(p, rows)
+        say(f"汇总在 {p}", "▸")
+    print()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print()
+        print("  手动停下了。进度记着，下次接着来。")
+        print()
