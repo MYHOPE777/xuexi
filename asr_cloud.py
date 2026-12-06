@@ -58,6 +58,12 @@ PROVIDERS = {
         "model": "whisper-large-v3",
         "label": "Groq whisper-large-v3（快）",
     },
+    "qwen": {
+        "base": "https://dashscope.aliyuncs.com",
+        "model": "qwen-audio-3.1-asr-flash",
+        "label": "阿里云百炼 Qwen-Audio-ASR（词级时间戳，能喂热词）",
+        "native": "qwen",
+    },
     "custom": {
         "base": "",
         "model": "",
@@ -112,6 +118,10 @@ def asr_config() -> dict:
         "tier": tier,
         "timeout": int(os.environ.get("ASR_TIMEOUT", "600")),
         "workers": int(os.environ.get("ASR_WORKERS", "3")),
+        # Qwen 专用：上下文提示、热词表、每段多少秒
+        "context": os.environ.get("ASR_CONTEXT", "").strip(),
+        "hotword": os.environ.get("ASR_HOTWORD", "").strip(),
+        "seg": int(os.environ.get("QWEN_ASR_SEG", "600")),
     }
 
 
@@ -638,6 +648,169 @@ def transcribe_volc_standard(video: str, cfg: dict) -> list:
 
 
 
+# ══════════════════════ 百炼 Qwen-Audio-ASR ══════════════════════
+
+QWEN_URL = ("https://dashscope.aliyuncs.com/api/v1/services/aigc/"
+            "multimodal-generation/generation")
+
+# 句末标点：遇到这些就断一句
+_STOP_PUNCT = "。！？；?!"
+# 逗号类：攒够一定字数也断一句，不然一句话太长点不动
+_COMMA_PUNCT = "，、,;；"
+
+
+def qwen_words_to_cues(words: list, offset: float = 0.0) -> list:
+    """把 Qwen 的词级时间戳拼成句级 cues。
+
+    返回 [{s, e, text}]，时间单位秒。
+    """
+    cues = []
+    buf, start = [], None
+    for w in words or []:
+        txt = (w.get("text") or "").strip()
+        if not txt:
+            continue
+        b = float(w.get("begin_time") or 0) / 1000.0 + offset
+        e = float(w.get("end_time") or 0) / 1000.0 + offset
+        if start is None:
+            start = b
+        punct = w.get("punctuation") or ""
+        buf.append(txt + punct)
+
+        joined = "".join(buf).strip()
+        cut = punct and punct[0] in _STOP_PUNCT
+        if not cut and punct and punct[0] in _COMMA_PUNCT and len(joined) >= 14:
+            cut = True
+        if cut and joined:
+            cues.append({"s": round(start, 2), "e": round(e, 2), "text": joined})
+            buf, start = [], None
+
+    if buf:
+        joined = "".join(buf).strip()
+        if joined:
+            end = cues[-1]["e"] if cues else offset
+            cues.append({"s": round(start if start is not None else end, 2),
+                         "e": round(end, 2), "text": joined})
+    return cues
+
+
+def _qwen_call(mp3_path: str, cfg: dict) -> dict:
+    """调一次接口，返回 output 字典。"""
+    import base64 as _b64
+
+    with open(mp3_path, "rb") as f:
+        raw = _b64.b64encode(f.read()).decode("ascii")
+
+    content = []
+    if cfg.get("context"):
+        # 上下文提示：把行业术语告诉它，识别时往这上面靠
+        content.append({"type": "input_text", "text": cfg["context"]})
+    content.append({"type": "input_audio",
+                    "input_audio": {"data": "data:audio/mpeg;base64," + raw}})
+
+    params = {"format": "mp3", "sample_rate": "16000"}
+    if cfg.get("hotword"):
+        # 即时热词：权重 5 是「比较想让它出现」
+        params["vocabulary"] = {w: 5 for w in cfg["hotword"].split() if w}
+
+    body = {
+        "model": cfg["model"],
+        "input": {"messages": [{"role": "user", "content": content}]},
+        "parameters": params,
+    }
+    r = requests.post(QWEN_URL,
+                      headers={"Authorization": "Bearer " + cfg["key"],
+                               "Content-Type": "application/json"},
+                      json=body, timeout=cfg.get("timeout", 600))
+    j = r.json()
+    if j.get("code"):
+        raise RuntimeError(f"{j.get('code')}: {str(j.get('message'))[:200]}")
+    out = j.get("output") or {}
+    # 有的版本多套一层 output
+    if "sentence" not in out and isinstance(out.get("output"), dict):
+        out = out["output"]
+    return out
+
+
+def transcribe_qwen(video: str, cfg: dict) -> list:
+    """视频 → cues。按 seg 秒切段，逐段识别，时间戳加偏移。"""
+    if requests is None:
+        raise SystemExit("  缺少 requests 库")
+    if not cfg.get("key"):
+        raise SystemExit("  keys.env 里没有 QWEN_API_KEY")
+
+    seg = max(60, int(cfg.get("seg") or 600))
+    tmpdir = tempfile.mkdtemp(prefix="qwen_asr_")
+    mp3 = os.path.join(tmpdir, "full.mp3")
+    try:
+        log("抽音频（16k 单声道 mp3）…")
+        if not extract_audio_mp3(video, mp3):
+            raise SystemExit("  抽音频失败")
+
+        dur = audio_duration(mp3)
+        if dur <= 0:
+            raise SystemExit("  读不出音频时长")
+        MB = os.path.getsize(mp3) / 1048576
+        log(f"音频 {dur/60:.1f} 分钟，{MB:.0f} MB")
+        log(f"模型 {cfg['model']}" +
+            (f"，热词 {len(cfg['hotword'].split())} 个" if cfg.get("hotword") else ""))
+
+        chunks = plan_fixed_chunks(dur, seg)
+        log(f"按 {seg} 秒切成 {len(chunks)} 段")
+
+        all_cues = []
+        t0 = time.time()
+        for idx, (s0, e0) in enumerate(chunks, 1):
+            piece = os.path.join(tmpdir, f"p{idx:03d}.mp3")
+            cmd = ["ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+                   "-ss", f"{s0:.2f}", "-t", f"{e0 - s0:.2f}",
+                   "-i", mp3, "-ac", "1", "-ar", "16000",
+                   "-c:a", "libmp3lame", "-b:a", "64k", piece]
+            if subprocess.run(cmd, capture_output=True).returncode != 0:
+                log(f"  第 {idx} 段切不出来，跳过", "!")
+                continue
+
+            last = None
+            for attempt in range(3):
+                try:
+                    out = _qwen_call(piece, cfg)
+                    words = ((out.get("sentence") or {}).get("words")) or []
+                    cues = qwen_words_to_cues(words, offset=s0)
+
+                    if not cues:      # 没词级时间戳就退回整段文本
+                        txt = (out.get("text") or "").strip()
+                        if txt:
+                            cues = cues_from_chunk(txt, s0, e0)
+
+                    all_cues += cues
+                    log(f"  [{idx}/{len(chunks)}] {s0/60:.1f}~{e0/60:.1f} 分钟 "
+                        f"→ {len(cues)} 句")
+                    last = None
+                    break
+                except Exception as ex:
+                    last = ex
+                    time.sleep(2 + attempt * 3)
+            if last:
+                log(f"  第 {idx} 段失败：{last}", "!")
+            try:
+                os.remove(piece)
+            except Exception:
+                pass
+
+        all_cues.sort(key=lambda c: c["s"])
+        log(f"识别完成：{len(all_cues)} 句，用了 {time.time()-t0:.0f} 秒", "✓")
+        return all_cues
+    finally:
+        try:
+            os.remove(mp3)
+        except Exception:
+            pass
+        try:
+            os.rmdir(tmpdir)
+        except Exception:
+            pass
+
+
 def transcribe_volc(video: str, cfg: dict) -> list:
     log(f"服务商：{cfg['label']}")
     log(f"资源 ID：{cfg['resource_id']}")
@@ -726,6 +899,10 @@ def transcribe_cloud(video: str, cfg: dict) -> list:
     err = check_config(cfg)
     if err:
         raise SystemExit("\n  " + err + "\n")
+
+    # 百炼 Qwen-Audio-ASR：同步接口，返回词级时间戳
+    if cfg["native"] == "qwen":
+        return transcribe_qwen(video, cfg)
 
     # 火山引擎走自己的协议（原生逐句时间戳）
     if cfg["native"] == "volc":
