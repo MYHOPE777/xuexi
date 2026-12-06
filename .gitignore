@@ -26,6 +26,7 @@ keys.env
 #  仓库是公开的，这些东西放上去等于公开课程
 # ══════════════════════════════════════════
 data.json
+_data_before*.json
 data.enc
 gate.json
 01-字幕/
