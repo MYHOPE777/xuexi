@@ -118,15 +118,72 @@ function Do-Action {
             Write-Host '  把一整个目录的课程入库：转码 → 识别 → 总结 → 改名 → 上线。' -ForegroundColor Green
             Write-Host '  原视频处理完会删掉（网盘里还有就别担心）。' -ForegroundColor DarkGray
             Write-Host ''
-            Write-Host '  提示：网盘还没下载完的（.baiduyun.p.downloading）会被跳过。' -ForegroundColor Yellow
+            Write-Host '  管理员窗口不能拖拽文件进来（Windows 的限制），' -ForegroundColor Yellow
+            Write-Host '  直接输编号、或者右键粘贴路径都行。' -ForegroundColor Yellow
             Write-Host ''
-            $p = Read-Host '  把视频目录拖进来，然后回车'
+
+            # 扫一遍常见位置，把「有视频的目录」列出来，省得手打
+            $cands = @()
+            foreach ($root in @('E:\', 'D:\')) {
+                if (-not (Test-Path $root)) { continue }
+                foreach ($d in (Get-ChildItem $root -Directory -ErrorAction SilentlyContinue)) {
+                    try {
+                        $n = @(Get-ChildItem $d.FullName -File -ErrorAction SilentlyContinue |
+                               Where-Object { $_.Extension -match '^\.(mov|mp4|mkv|m4v)$' })
+                        if ($n.Count -gt 0) {
+                            $cands += [PSCustomObject]@{
+                                Path = $d.FullName
+                                N    = $n.Count
+                                Busy = @($n | Where-Object { $_.Name -like '*.downloading' }).Count
+                                T    = $d.LastWriteTime
+                            }
+                        }
+                    } catch { }
+                }
+            }
+            # 输出目录和软件目录不能当候选，不然容易自己导自己
+            $cands = $cands | Where-Object {
+                $_.Path -notmatch '转码完成|璇玑学习|360Downloads|rrdownload|皮皮动漫|hypit|aifupan|judian|wps|qq'
+            }
+            $cands = $cands | Sort-Object T -Descending | Select-Object -First 8
+
+            if ($cands.Count -gt 0) {
+                Write-Host '  最近动过的视频目录：' -ForegroundColor Cyan
+                for ($i = 0; $i -lt $cands.Count; $i++) {
+                    $c = $cands[$i]
+                    $mark = if ($c.Busy -gt 0) { "  ⚠ 其中 $($c.Busy) 个还在下载" } else { '' }
+                    $short = $c.Path
+                    if ($short.Length -gt 46) { $short = $short.Substring(0, 44) + '…' }
+                    Write-Host ("    {0}. {1}  ({2} 个视频){3}" -f ($i + 1), $short, $c.N, $mark)
+                }
+                Write-Host ''
+            }
+
+            $p = Read-Host '  输编号，或粘贴路径，然后回车'
             $p = $p.Trim('"', "'", ' ').TrimEnd('\')
             if (-not $p) { return }
+
+            # 输的是数字就当成上面那个编号
+            $num = 0
+            if ([int]::TryParse($p, [ref]$num) -and $num -ge 1 -and $num -le $cands.Count) {
+                $p = $cands[$num - 1].Path
+                Write-Host "  选了：$p" -ForegroundColor Green
+            }
+
             if (-not (Test-Path $p)) {
                 Write-Host "  找不到这个目录：$p" -ForegroundColor Red
                 return
             }
+
+            # 有没下完的，提醒一下
+            $busy = @(Get-ChildItem $p -File -ErrorAction SilentlyContinue |
+                      Where-Object { $_.Name -like '*.downloading' })
+            if ($busy.Count -gt 0) {
+                Write-Host ''
+                Write-Host "  ⚠ 这个目录里有 $($busy.Count) 个文件还没下载完（后缀 .downloading）。" -ForegroundColor Yellow
+                Write-Host "    这次会跳过它们，只处理已经下完的。" -ForegroundColor Yellow
+            }
+
             Write-Host ''
             Py import_course.py --src $p --dry
             Write-Host ''
