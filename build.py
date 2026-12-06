@@ -606,7 +606,8 @@ VIEW_PROMPT = """下面是一门课第 {ep} 集的字幕，每行格式是 [时�
    视情况而定、做好服务、提升氛围。出现就等于没写。
 5. 每段 4~8 条要点。
 6. **必须按时间顺序覆盖全片**，最后一段要接近片尾。漏掉后半段等于没做完。
-7. 全片要点总数不少于 20 条。
+7. 全片要点总数不少于 20 条，但**不要超过 60 条** —— 超出会被截断，
+   宁可每段少写几条，也不要后面写不完。
 8. 时间戳一律 "HH:MM:SS"，从下面字幕复制，不要自己算。
 9. 每条要点都要带 t —— 指回它出自哪一句。学员点一下要能跳到那段视频。
    一条要点涉及好几句，就填最关键的那句。
@@ -734,7 +735,8 @@ def llm_chat(system: str, user: str, cfg: dict) -> str:
         "messages": [{"role": "system", "content": system},
                      {"role": "user", "content": user}],
         "temperature": 0.3,
-        "max_tokens": 8000,
+        # 长课（40 分钟以上）的双视角 JSON 轻松破万，8000 会被截断
+        "max_tokens": int(os.environ.get("LLM_MAX_TOKENS", "8192")),
         "stream": False,
     }).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers={
@@ -746,6 +748,51 @@ def llm_chat(system: str, user: str, cfg: dict) -> str:
     return data["choices"][0]["message"]["content"]
 
 
+def _salvage_json(text: str) -> dict:
+    """模型输出被 token 上限截断时，尽量把完整的部分捞回来。
+
+    做法：从末尾往回找，找到最后一个「括号能配平、字符串已闭合」的位置，
+    按栈倒序补齐剩下的括号再解析。
+    """
+    t = text.strip()
+    for cut in range(len(t), 0, -1):
+        seg = t[:cut]
+        stack = []
+        in_str = False
+        esc = False
+        bad = False
+        for ch in seg:
+            if esc:
+                esc = False
+                continue
+            if ch == "\\":
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if in_str:
+                continue
+            if ch == "{":
+                stack.append("}")
+            elif ch == "[":
+                stack.append("]")
+            elif ch in "}]":
+                if not stack or stack[-1] != ch:
+                    bad = True
+                    break
+                stack.pop()
+        if bad or in_str:
+            continue
+        # 倒序补齐：最后开的最先关
+        fixed = seg.rstrip().rstrip(",") + "".join(reversed(stack))
+        try:
+            return json.loads(fixed)
+        except Exception:
+            continue
+    raise ValueError("JSON 截断得太厉害，抢救不回来")
+
+
 def extract_json(text: str) -> dict:
     text = (text or "").strip()
     text = re.sub(r"^```(?:json)?\s*", "", text)
@@ -753,7 +800,11 @@ def extract_json(text: str) -> dict:
     i, j = text.find("{"), text.rfind("}")
     if i < 0 or j <= i:
         raise ValueError("模型没返回 JSON：" + text[:200])
-    return json.loads(text[i:j + 1])
+    try:
+        return json.loads(text[i:j + 1])
+    except json.JSONDecodeError:
+        # 被 token 上限截断了，捞多少算多少
+        return _salvage_json(text[i:])
 
 
 def normalize_ai(ai: dict) -> dict:

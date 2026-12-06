@@ -392,7 +392,8 @@ def main():
                 "chapter": f["rel_dir"].split(os.sep)[0] if f["rel_dir"] else "",
                 "video": rel_src,
                 "duration": round(info.get("duration", 0), 1),
-                "videoWeb": os.path.relpath(dst, HERE).replace("\\", "/"),
+                # relpath 跨盘符会抛 ValueError（C: 和 E: 不算同一个盘）
+                "videoWeb": dst.replace("\\", "/"),
                 "cues": cues,
                 "ai": ai or {},
             }
