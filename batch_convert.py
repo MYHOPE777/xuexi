@@ -33,6 +33,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 
@@ -144,6 +145,62 @@ def quick_fp(path, size):
     return h.hexdigest()
 
 
+def probe_v(path):
+    """比 build.probe 多拿几样：位深、profile。判断要不要重编码全靠它。"""
+    cmd = ["ffprobe", "-v", "error", "-of", "json", "-show_entries",
+           "format=duration:stream=codec_type,codec_name,pix_fmt,"
+           "profile,width,height,bit_rate", path]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120)
+        d = json.loads(r.stdout or "{}")
+    except Exception:
+        return {"duration": 0.0, "vcodec": "", "acodec": "", "height": 0,
+                "width": 0, "pix_fmt": "", "profile": ""}
+    out = {"duration": 0.0, "vcodec": "", "acodec": "", "height": 0,
+           "width": 0, "pix_fmt": "", "profile": ""}
+    try:
+        out["duration"] = float((d.get("format") or {}).get("duration") or 0)
+    except (TypeError, ValueError):
+        pass
+    for st in d.get("streams") or []:
+        t = st.get("codec_type")
+        if t == "video" and not out["vcodec"]:
+            out["vcodec"] = (st.get("codec_name") or "").lower()
+            out["height"] = int(st.get("height") or 0)
+            out["width"] = int(st.get("width") or 0)
+            out["pix_fmt"] = st.get("pix_fmt") or ""
+            out["profile"] = st.get("profile") or ""
+        elif t == "audio" and not out["acodec"]:
+            out["acodec"] = (st.get("codec_name") or "").lower()
+    return out
+
+
+def is_10bit(info):
+    return "10" in (info.get("pix_fmt") or "")
+
+
+def describe_codec(info):
+    v = (info.get("vcodec") or "?").upper()
+    bits = "10bit" if is_10bit(info) else "8bit"
+    return f"{v} {bits}"
+
+
+def choose_action(info, mode):
+    """这个文件该怎么处理：remux（只换壳）/ encode（重编码）。"""
+    v = (info.get("vcodec") or "").lower()
+    if mode == "copy":
+        # 全都只换壳。H.264 / HEVC 能直接拷，其它编码得转
+        return "remux" if v in ("h264", "hevc") else "encode"
+    if v == "h264":
+        # 已经是最通用的编码，换个 mp4 壳就行，几秒钟
+        return "remux"
+    if mode == "smart" and v == "hevc" and not is_10bit(info):
+        # 8bit HEVC 新手机大多能硬解，先换壳试试，省一半时间
+        return "remux"
+    return "encode"
+
+
 def looks_like_copy(name):
     """文件名像不像"下载了两遍"的副本。"""
     n = name.lower()
@@ -223,22 +280,17 @@ def _ffmpeg_cmd(src, dst, height, crf, enc, hw_decode):
                "-f", "mp4", dst])
 
 
-def playable(info):
-    """浏览器能不能直接播？只看编码，不管清晰度和体积。"""
-    return (info.get("vcodec") or "").lower() == "h264"
-
-
-def transcode(src, dst, height, crf, enc, info=None, shrink=False):
-    """转成网页能播的 H.264 MP4。返回 (成功吗, 说明)。"""
-    info = info or B.probe(src)
+def transcode(src, dst, height, crf, enc, info=None, action="encode"):
+    """产出一个 mp4。action=remux 只换壳，action=encode 才真转。"""
+    info = info or probe_v(src)
     dur = info.get("duration", 0) or 0
     h = info.get("height", 0) or 0
     v = info.get("vcodec", "")
     who = "显卡" if enc == "nvenc" else "CPU"
 
-    # 已经是 H.264、又不用缩，只需要换个 mp4 壳，几秒钟的事，画质一点不掉
-    if playable(info) and not (shrink and h and h > height):
-        say(f"已经是 H.264 {h}p，只换 mp4 外壳（不重新编码，画质无损）", "▸")
+    if action == "remux":
+        say(f"{describe_codec(info)} {h}p → 只换 mp4 外壳"
+            f"（不重新编码，画质一点不掉）", "▸")
         t0 = time.time()
         cmd = ["ffmpeg", "-y", "-nostdin", "-loglevel", "error",
                "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
@@ -254,8 +306,8 @@ def transcode(src, dst, height, crf, enc, info=None, shrink=False):
     tail = ""
     for hw in tries:
         note = "＋显卡解码" if hw else "（CPU 解码）"
-        say(f"转码 {v or '?'} {h}p → H.264 {min(height, h) if h else height}p"
-            f"（{who}{note}）", "▸")
+        say(f"转码 {describe_codec(info)} {h}p → H.264 8bit "
+            f"{min(height, h) if h else height}p（{who}{note}）", "▸")
         ok, tail = B._run_ffmpeg(_ffmpeg_cmd(src, dst, height, crf, enc, hw), dur)
         if ok and os.path.exists(dst):
             sec = time.time() - t0
@@ -270,22 +322,29 @@ def transcode(src, dst, height, crf, enc, info=None, shrink=False):
     return False, (tail or "ffmpeg 报错")[-300:]
 
 
-def verify(src_dur, path):
-    """转出来的东西到底能不能用。"""
+def verify(src_dur, path, expect_vcodec="h264"):
+    """转出来的东西到底能不能用。
+
+    expect_vcodec：期望的视频编码。
+      重编码 → "h264"；
+      只换壳 → 跟源一样的编码（HEVC 换壳之后还是 HEVC）。
+    """
     if not os.path.exists(path):
         return False, "文件没生成"
     size = os.path.getsize(path)
     if size < 1024 * 512:
         return False, f"太小了（{human(size)}），大概是失败了"
-    info = B.probe(path)
-    if not info.get("vcodec"):
+    info = probe_v(path)
+    got = (info.get("vcodec") or "").lower()
+    if not got:
         return False, "读不出视频流"
-    if info.get("vcodec") != "h264":
-        return False, f"编码不对：{info.get('vcodec')}"
+    if expect_vcodec and got != expect_vcodec:
+        return False, f"编码不对：期望 {expect_vcodec}，实际 {got}"
     dur = info.get("duration", 0) or 0
     if src_dur > 5 and abs(dur - src_dur) > max(2.0, src_dur * 0.005):
         return False, f"时长对不上：原 {src_dur:.0f} 秒，新的 {dur:.0f} 秒"
-    return True, f"{human(size)}｜{dur/60:.1f} 分钟｜{info.get('height', 0)}p"
+    return True, (f"{human(size)}｜{dur/60:.1f} 分钟｜"
+                  f"{describe_codec(info)} {info.get('height', 0)}p")
 
 
 def load_state(path):
@@ -316,8 +375,12 @@ def main():
     ap.add_argument("--flat", action="store_true",
                     help="所有 mp4 全放输出目录根下（不分层）")
 
+    ap.add_argument("--mode", choices=["full", "smart", "copy"], default="full",
+                    help="full=全都变成能播的 mp4（默认）；"
+                         "smart=H.264 和 8bit HEVC 只换壳，10bit 才重编码；"
+                         "copy=全都只换壳，最快但 HEVC 的手机可能播不了")
     ap.add_argument("--shrink", action="store_true",
-                    help="能播的也压到 --height（省空间，但要重新编码）")
+                    help="顺便压到 --height（省空间，但要重新编码）")
     ap.add_argument("--height", type=int, default=1080,
                     help="最高多少 p，默认 1080。想更小用 720")
     ap.add_argument("--crf", type=int, default=23,
@@ -458,7 +521,7 @@ def main():
     if args.limit:
         todo = todo[:args.limit]
 
-    stats = {"ok": 0, "fail": 0, "skip": 0}
+    stats = {"ok": 0, "fail": 0, "skip": 0, "remux": 0, "encode": 0}
     size_in = 0
     size_out = 0
     stopped = False
@@ -481,22 +544,32 @@ def main():
                 stopped = True
                 break
 
-        info = B.probe(f["path"])
+        info = probe_v(f["path"])
         src_dur = info.get("duration", 0) or 0
         speed = f"  {src_dur / 60:.1f} 分钟" if src_dur else ""
 
         # 已经是能播的 mp4、又没要求缩小 → 一点不用动
-        if f["path"].lower().endswith(".mp4") and playable(info) \
-                and not (args.shrink and (info.get("height") or 0) > args.height):
-            say(f"已经是 H.264 {info.get('height', 0)}p 的 mp4，不用转{speed}", "✓")
+        # 这个文件该怎么处理：只换壳，还是真重编码
+        action = choose_action(info, args.mode)
+        if args.shrink and (info.get("height") or 0) > args.height:
+            action = "encode"        # 要压小就必须重编码
+        if (info.get("vcodec") or "").lower() not in ("h264", "hevc"):
+            action = "encode"        # 别的编码拷不动
+
+        # 已经是 mp4、又只需要换壳 → 目的地就是它自己，什么都不用做
+        if f["path"].lower().endswith(".mp4") and action == "remux" \
+                and not os.path.exists(f["dst"]):
+            say(f"{describe_codec(info)} {info.get('height', 0)}p 的 mp4，"
+                f"本来就能播，不用动{speed}", "✓")
             stats["skip"] += 1
-            rows.append((rel, f["size"], f["size"], "跳过"))
+            rows.append((rel, f["size"], f["size"], "✓ 已合格"))
             continue
 
         os.makedirs(os.path.dirname(f["dst"]) or ".", exist_ok=True)
         tmp = f["dst"] + ".part"
 
-        ok, note = transcode(f["path"], tmp, args.height, args.crf, enc, info, args.shrink)
+        ok, note = transcode(f["path"], tmp, args.height, args.crf, enc,
+                             info, action)
         if not ok:
             say(f"转码失败：{note}", "✗")
             say("原始文件留着没动", "▸")
@@ -509,7 +582,9 @@ def main():
             continue
         say(f"转码完成  {note}", "✓")
 
-        good, note = verify(src_dur, tmp)
+        expect_v = (info.get("vcodec") or "").lower() if action == "remux" \
+            else "h264"
+        good, note = verify(src_dur, tmp, expect_v)
         if not good:
             say(f"转出来的 mp4 不合格：{note}", "✗")
             say("原始文件留着没动", "▸")
@@ -548,10 +623,16 @@ def main():
                 pass
 
         stats["ok"] += 1
+        if action == "remux":
+            stats["remux"] = stats.get("remux", 0) + 1
+        else:
+            stats["encode"] = stats.get("encode", 0) + 1
         size_in += f["size"]
         size_out += out_size
         ratio = out_size / f["size"] * 100 if f["size"] else 0
-        rows.append((rel, f["size"], out_size, f"{ratio:.0f}%"))
+        rows.append((rel, f["size"], out_size,
+                     ("换壳 " if action == "remux" else "转码 ")
+                     + f"{ratio:.0f}%"))
         state[rel] = {"mp4": f["dst"],
                       "in": f["size"], "out": out_size,
                       "done": time.strftime("%Y-%m-%d %H:%M")}
@@ -584,7 +665,8 @@ def main():
         else:
             print(f"  原始合计 {human(size_in)}  →  转好合计 {human(size_out)}   "
                   f"大了 {human(-saved)}（这批本来就是小文件，正常）")
-    print(f"  转好 {stats['ok']}   不用动 {stats['skip']}   失败 {stats['fail']}"
+    print(f"  转好 {stats['ok']}（换壳 {stats['remux']} / 重编码 {stats['encode']}）"
+          f"   不用动 {stats['skip']}   失败 {stats['fail']}"
           + ("   空间不足中断" if stopped else "")
           + f"   用了 {(time.time() - t_all) / 60:.0f} 分钟")
     if stats["fail"]:

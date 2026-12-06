@@ -267,6 +267,60 @@ E:\转码完成\微客老师话术线下课\框架憋单1.mp4
 
 不想删只跳过的，加 `--keep-dupes`。
 
+### 三种模式：全转 / 智能 / 只换壳
+
+`.mov` 只是个盒子，里面装什么才决定能不能播：
+
+| 里面是 | 浏览器能播吗 |
+|---|---|
+| H.264 8bit | 谁都能 |
+| HEVC 8bit | 2018 年后的手机大多能 |
+| **HEVC 10bit** | 只有旗舰机和苹果能 |
+
+所以先搞清楚你的文件是什么，再决定要花多少时间：
+
+```bash
+# 看一个文件里装的是什么
+ffprobe -v error -show_entries stream=codec_name,pix_fmt,profile -of default=noprint_wrappers=1 视频.mov
+```
+
+```
+codec_name=h264          → 好，谁都能播
+codec_name=hevc
+pix_fmt=yuv420p          → 8bit HEVC，多数手机行
+pix_fmt=yuv420p10le      → 10bit HEVC，多数手机不行
+```
+
+三种模式：
+
+```bash
+# 默认 full：全都变成「谁都能播」的 H.264 mp4
+#   H.264 源 → 只换壳（0 秒，无损）
+#   HEVC 源  → 重编码（15 倍速）
+python batch_convert.py --src "D:\课程" --out "E:\转码完成"
+
+# smart：省时间
+#   H.264     → 换壳
+#   HEVC 8bit → 换壳（新手机能播，省一半时间）
+#   HEVC 10bit→ 重编码（这个绕不过去）
+python batch_convert.py --src "D:\课程" --out "E:\转码完成" --mode smart
+
+# copy：只换壳，绝不重编码
+#   全部秒过，画质一点不掉，但 HEVC 的手机还是可能播不了
+python batch_convert.py --src "D:\课程" --out "E:\转码完成" --mode copy
+```
+
+实测同一批（H.264 / HEVC 8bit / HEVC 10bit 各一个）：
+
+```
+源              full        smart       copy
+A_h264.mov      h264        h264        h264
+B_hevc8.mov     h264        hevc 8bit   hevc 8bit
+C_hevc10.mov    h264        h264        hevc 10bit
+```
+
+**想让所有人都能播 → 用 full（默认）。想省时间先试 → 用 smart。**
+
 ### 常用参数
 
 ```bash
@@ -277,6 +331,8 @@ E:\转码完成\微客老师话术线下课\框架憋单1.mp4
 --force                   # 输出已经存在也重新转
 --limit 1                 # 先试一个
 --match 框架              # 只处理路径含「框架」的
+--mode smart              # H.264/8bitHEVC 只换壳，10bit 才重编码
+--mode copy               # 全都只换壳，最快
 --keep-dupes              # 重复的只跳过、不删
 --shrink                  # 能播的也压到 --height
 --cpu                     # 强制 CPU 转（默认有 N 卡就用显卡，快 5~10 倍）
