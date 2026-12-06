@@ -278,6 +278,13 @@ function matchEpisode(file, dur) {
   const name = (file.name || '').toLowerCase();
   const eps = S.data.episodes;
 
+  // ⓪ 上次手动指定过的文件名，直接认
+  const raw = (file.name || '').trim();
+  for (let i = 0; i < eps.length; i++) {
+    const saved = LS.get('cp.raw.' + epId(eps[i], i), '');
+    if (saved && saved === raw) return i;
+  }
+
   // ① 时长匹配最可靠 —— data.json 里的时长是 ffprobe 精确值，
   //    浏览器读到的差一般在 1 秒内。同一个课程不会有同样长的两集。
   if (dur > 0) {
@@ -291,10 +298,13 @@ function matchEpisode(file, dur) {
   }
 
   // ② 文件名里带集号：「第03集」「03-」「03_」
+  //    先把 (1) / （2）这类「下重了」的后缀去掉，否则「框架憋单2(1).mp4」
+  //    会被那个 1 骗成第 1 集。
+  const clean = name.replace(/[（(]\s*\d+\s*[)）]/g, '');
   for (let i = 0; i < eps.length; i++) {
     const n = parseInt(epId(eps[i], i), 10);
     if (!n) continue;
-    if (new RegExp('(^|[^0-9])0*' + n + '([^0-9]|$)').test(name)) return i;
+    if (new RegExp('(^|[^0-9])0*' + n + '([^0-9]|$)').test(clean)) return i;
   }
 
   // ③ 文件名里带标题关键词
@@ -303,7 +313,36 @@ function matchEpisode(file, dur) {
     if (t.length >= 2 && name.includes(t)) return i;
   }
 
+  // ④ 模糊比对：去掉空格标点后缀，再看像不像
+  //    有的文件叫「框架憋单 2(1).mov」或者「框架憋单2-高清版.mov」，
+  //    上面三条都过不了，但明显是同一集。
+  const a = bigrams(name);
+  if (a.size) {
+    let best = -1, bestScore = 0;
+    eps.forEach((e, i) => {
+      const t = String(e.title || '').replace(/^第\s*\d+\s*集\s*[·\-]?\s*/, '');
+      const b = bigrams(t);
+      if (!b.size) return;
+      let same = 0;
+      for (const g of a) if (b.has(g)) same++;
+      const score = same / Math.min(a.size, b.size);   // 重合率
+      if (score > bestScore) { bestScore = score; best = i; }
+    });
+    if (best >= 0 && bestScore >= 0.5) return best;
+  }
+
   return -1;
+}
+
+// 去掉后缀和标点，切成两字一组，用来算「像不像」
+function bigrams(s) {
+  const t = String(s || '').toLowerCase()
+    .replace(/\.(mov|mp4|m4v|mkv|avi|flv|ts|wmv|webm|m2ts|mpg|mpeg)$/i, '')
+    .replace(/[\s\-_.·、,，。()（）\[\]【】+]/g, '');
+  const out = new Set();
+  for (let i = 0; i < t.length - 1; i++) out.add(t.slice(i, i + 2));
+  if (t.length === 1) out.add(t);
+  return out;
 }
 
 let toastTimer = null;
@@ -360,7 +399,9 @@ async function ingestFiles(fileList, silent) {
   }
 
   let matched = 0;
+  let unplayable = null;
   const unmatched = [];
+  const unmatchedFiles = [];
   const riskyExt = new Set();
   const probeMs = files.length > 5 ? 3000 : 8000;   // 文件多就快点过
 
@@ -371,7 +412,21 @@ async function ingestFiles(fileList, silent) {
     }
 
     const url = URL.createObjectURL(f);
-    const dur = await probeDuration(url, probeMs);
+
+    // 浏览器自己都说播不了的格式（比如安卓/Windows 上的 HEVC 的 mov），
+    // 就别浪费 3~8 秒等它超时了 —— 直接按「时长未知」去匹配。
+    const ex0 = extOf(f.name);
+    const mime = f.type || ('video/' + ex0);
+    const canPlay = !!el.video.canPlayType(mime)
+      || !!el.video.canPlayType('video/' + ex0);
+
+    let dur = 0;
+    if (canPlay) {
+      dur = await probeDuration(url, probeMs);
+    } else if (unplayable === null) {
+      unplayable = ex0.toUpperCase();
+    }
+
     let idx = matchEpisode(f, dur);
 
     // 只选了一个文件、又没认出来 → 就当成当前这一集
@@ -390,9 +445,33 @@ async function ingestFiles(fileList, silent) {
       LOCAL.set(idx, { url, name: f.name, dur, rel: f.webkitRelativePath || '' });
       matched++;
     } else {
-      try { URL.revokeObjectURL(url); } catch {}
       unmatched.push(f.name);
+      unmatchedFiles.push({ file: f, url, dur });
     }
+  }
+
+  // ── 有没认出来的，让用户指一下是第几集 ──
+  if (unmatchedFiles.length && !silent) {
+    const picked = await askAssign(unmatchedFiles);
+    const keep = [];
+    unmatchedFiles.forEach((it, k) => {
+      const epIdx = picked.get(k);
+      if (epIdx === undefined || epIdx < 0) { keep.push(it); return; }
+      dropLocalFor(epIdx);
+      LOCAL.set(epIdx, {
+        url: it.url, name: it.file.name, dur: it.dur,
+        rel: it.file.webkitRelativePath || '',
+      });
+      // 记住「这个文件名 = 这一集」，下次导入同一个名字直接认
+      LS.set('cp.raw.' + epId(S.data.episodes[epIdx], epIdx),
+             it.file.name.trim());
+      matched++;
+      const pos = unmatched.indexOf(it.file.name);
+      if (pos >= 0) unmatched.splice(pos, 1);
+    });
+    keep.forEach(it => { try { URL.revokeObjectURL(it.url); } catch {} });
+  } else if (unmatchedFiles.length) {
+    unmatchedFiles.forEach(it => { try { URL.revokeObjectURL(it.url); } catch {} });
   }
 
   renderSidebar();          // 刷新 📁 标记
@@ -414,8 +493,102 @@ async function ingestFiles(fileList, silent) {
     msg += `\n${unmatched.length} 个没认出来：${show}${unmatched.length > 3 ? ' 等' : ''}`;
   }
   if (riskyExt.size) msg += `\n⚠ ${[...riskyExt].join('/')} 在安卓和 Windows 浏览器里放不了`;
+  if (unplayable) {
+    msg += `\n浏览器打不开 ${unplayable}（HEVC 编码），读不到时长，只能靠文件名认`;
+  }
   if (!silent) showToast(msg);
   else if (matched) console.log('[课程] 自动恢复本地视频：', matched, '集');
+}
+
+/* ---------------- 没认出来？让用户指一下 ---------------- */
+const ASSIGN_CSS = `
+#cpAssign{position:fixed;inset:0;z-index:99998;display:flex;align-items:center;
+  justify-content:center;background:rgba(4,7,12,.78);padding:20px}
+#cpAssign[hidden]{display:none!important}
+#cpAssign .ca-card{width:min(94vw,560px);max-height:88vh;display:flex;flex-direction:column;
+  background:#151b26;border:1px solid #253044;border-radius:14px;
+  box-shadow:0 24px 64px rgba(0,0,0,.6);color:#e6edf3;
+  font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+#cpAssign .ca-head{padding:18px 20px 10px}
+#cpAssign .ca-title{font-size:16px;font-weight:600;margin-bottom:6px}
+#cpAssign .ca-sub{font-size:12.5px;color:#8b98ab;line-height:1.6}
+#cpAssign .ca-list{overflow:auto;padding:6px 20px;flex:1;min-height:0}
+#cpAssign .ca-row{display:flex;gap:10px;align-items:center;padding:8px 0;
+  border-bottom:1px solid #1e2634}
+#cpAssign .ca-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;font:12px ui-monospace,monospace;color:#c7d2de}
+#cpAssign select{flex:none;width:132px;padding:6px 8px;font-size:12.5px;
+  background:#0e1420;color:#e6edf3;border:1px solid #2a3547;border-radius:7px}
+#cpAssign .ca-btns{display:flex;gap:10px;justify-content:flex-end;padding:14px 20px 18px}
+#cpAssign button{padding:9px 18px;font-size:13.5px;font-weight:600;border:0;
+  border-radius:8px;cursor:pointer}
+#cpAssign .ca-ok{background:#444CFF;color:#fff}
+#cpAssign .ca-ok:hover{background:#5760ff}
+#cpAssign .ca-cancel{background:#222c3c;color:#c7d2de}
+`;
+
+/* 返回 Map<未匹配列表下标, 集下标>；用户取消就返回空 Map */
+function askAssign(list) {
+  return new Promise(resolve => {
+    if (!document.getElementById('cpAssignCss')) {
+      const st = document.createElement('style');
+      st.id = 'cpAssignCss';
+      st.textContent = ASSIGN_CSS;
+      document.head.appendChild(st);
+    }
+    const eps = S.data.episodes;
+    const box = document.createElement('div');
+    box.id = 'cpAssign';
+    box.innerHTML =
+      '<div class="ca-card">' +
+      '  <div class="ca-head">' +
+      `    <div class="ca-title">有 ${list.length} 个视频没认出来</div>` +
+      '    <div class="ca-sub">告诉它每个是第几集，定好一次以后就记住了。' +
+      '不确定的留「跳过」。<br>' +
+      '（浏览器打不开 HEVC 编码的 mov，读不到时长，只能靠名字认）</div>' +
+      '  </div>' +
+      '  <div class="ca-list"></div>' +
+      '  <div class="ca-btns">' +
+      '    <button class="ca-cancel">跳过</button>' +
+      '    <button class="ca-ok">确定</button>' +
+      '  </div>' +
+      '</div>';
+    const ul = box.querySelector('.ca-list');
+    const selects = [];
+    list.forEach((it, k) => {
+      const row = document.createElement('div');
+      row.className = 'ca-row';
+      const opts = eps.map((e, i) =>
+        `<option value="${i}">第 ${esc(epId(e, i))} 集 ${esc(shortTitle(e))}</option>`
+      ).join('');
+      row.innerHTML =
+        `<span class="ca-name" title="${esc(it.file.name)}">${esc(it.file.name)}</span>` +
+        `<select><option value="-1">跳过</option>${opts}</select>`;
+      const sel = row.querySelector('select');
+      // 只有一个文件、正好当前集还没视频 → 默认选它
+      if (list.length === 1 && !LOCAL.has(S.ep)) sel.value = String(S.ep);
+      selects.push(sel);
+      ul.appendChild(row);
+    });
+
+    box.querySelector('.ca-cancel').onclick = () => { box.remove(); resolve(new Map()); };
+    box.querySelector('.ca-ok').onclick = () => {
+      const m = new Map();
+      selects.forEach((sel, k) => {
+        const v = parseInt(sel.value, 10);
+        if (v >= 0) m.set(k, v);
+      });
+      box.remove();
+      resolve(m);
+    };
+    document.body.appendChild(box);
+  });
+}
+
+function shortTitle(e) {
+  return String(e.title || '')
+    .replace(/^第\s*\d+\s*集\s*[·\-]?\s*/, '')
+    .slice(0, 12);
 }
 
 /* 兼容旧调用：单个文件 */
