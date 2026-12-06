@@ -70,3 +70,5 @@ desktop.ini
 *.log
 cross.json
 _qwen_ep2.json
+_backup-*.json
+_backup-retitle*
