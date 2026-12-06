@@ -49,6 +49,120 @@ def say(msg, tag="·"):
     print(f"  {tag} {msg}", flush=True)
 
 
+def _hms(sec):
+    sec = max(0, int(sec))
+    h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+class LiveBar:
+    """一行实时进度条。同时开几路也不打架。
+
+    显示成：
+      转码 [###########.......] 58%  已用 12:31  剩 09:03 │
+           63分课 27% · 41分课 61%
+
+    进度按「视频秒数」算，不是按文件个数 —— 12 个 4 分钟的短片
+    和 1 个 63 分钟的长片，按个数算会差得离谱。
+    """
+
+    def __init__(self, label, total_sec=0.0, total_items=0):
+        import threading
+        self.label = label
+        self.total_sec = float(total_sec or 0)
+        self.total_items = int(total_items or 0)
+        self.slots = {}          # slot -> {"name","dur","pos","done"}
+        self.made = 0            # 已完成的项目数
+        self.lock = threading.Lock()
+        self.t0 = time.time()
+        self.enabled = sys.stdout.isatty()
+        self._stop = threading.Event()
+        self._th = None
+        self._last = 0.0
+
+    # ── 供外部调用 ──
+    def start(self):
+        if not self.enabled:
+            return self
+        import threading
+        self._th = threading.Thread(target=self._loop, daemon=True)
+        self._th.start()
+        return self
+
+    def update(self, slot, name=None, dur=None, pos=None, done=False):
+        with self.lock:
+            st = self.slots.setdefault(slot, {"name": "", "dur": 0.0,
+                                              "pos": 0.0, "done": False})
+            if name is not None:
+                st["name"] = name
+            if dur is not None:
+                st["dur"] = float(dur or 0)
+            if pos is not None:
+                st["pos"] = float(pos or 0)
+            if done:
+                st["done"] = True
+                st["pos"] = st["dur"]
+                self.made += 1
+
+    def drop(self, slot):
+        with self.lock:
+            self.slots.pop(slot, None)
+
+    def stop(self):
+        self._stop.set()
+        if self._th:
+            self._th.join(timeout=2)
+        if self.enabled:
+            sys.stdout.write("\r" + " " * 100 + "\r")
+            sys.stdout.flush()
+
+    # ── 内部 ──
+    def _progress(self):
+        with self.lock:
+            if self.total_sec > 0:
+                got = sum(min(s["pos"], s["dur"]) if s["dur"] else s["pos"]
+                          for s in self.slots.values())
+                return max(0.0, min(1.0, got / self.total_sec))
+            if self.total_items > 0:
+                return max(0.0, min(1.0, self.made / self.total_items))
+        return 0.0
+
+    def _line(self):
+        pr = self._progress()
+        el = time.time() - self.t0
+        eta = (el * (1 - pr) / pr) if pr > 0.02 else 0
+        w = 24
+        filled = int(pr * w)
+        bar = "#" * filled + "." * (w - filled)
+        head = (f"  {self.label} [{bar}] {pr*100:3.0f}%  "
+                f"已用 {_hms(el)}")
+        if pr > 0.02:
+            head += f"  剩 {_hms(eta)}"
+        with self.lock:
+            parts = []
+            for k in sorted(self.slots):
+                s2 = self.slots[k]
+                if s2["done"]:
+                    continue
+                d = s2["dur"]
+                pct = int(s2["pos"] / d * 100) if d > 0 else 0
+                nm = s2["name"][:14]
+                parts.append(f"{nm} {pct}%")
+        tail = (" │ " + " · ".join(parts)) if parts else ""
+        return head + tail
+
+    def _loop(self):
+        while not self._stop.is_set():
+            if time.time() - self._last >= 0.4:
+                self._last = time.time()
+                try:
+                    sys.stdout.write("\r" + self._line()[:110].ljust(110))
+                    sys.stdout.flush()
+                except Exception:
+                    pass
+            time.sleep(0.1)
+
+
 def load_json(path, default):
     if not os.path.exists(path):
         return default
@@ -102,7 +216,7 @@ def free_gb(path):
 
 # ══════════════════════ 每一步 ══════════════════════
 
-def step_convert(src, dst, info, args, enc, quiet=False):
+def step_convert(src, dst, info, args, enc, quiet=False, on_progress=None):
     """① 变成能播的 mp4。返回 (成功吗, 说明, 是不是白拷的)."""
     action = BC.choose_action(info, "full")     # Web 版只认 full
     if args.shrink and (info.get("height") or 0) > args.height:
@@ -111,7 +225,7 @@ def step_convert(src, dst, info, args, enc, quiet=False):
         action = "encode"
 
     ok, note = BC.transcode(src, dst, args.height, args.crf, enc, info,
-                            action, quiet=quiet)
+                            action, quiet=quiet, on_progress=on_progress)
     if not ok:
         return False, note, False
 
@@ -191,29 +305,66 @@ def prewarm(files, args, out_root, enc, cache_path, cache):
         print()
         say(f"① 并发转码 {len(todo)} 个（{args.jobs} 路，{args.height}p "
             f"crf {args.crf}）…", "▸")
-        t0 = time.time()
+
+        # 先把每集的时长探出来，进度条才能按「视频秒数」算
+        durs = {}
+        for rel, f, _dst in todo:
+            try:
+                durs[rel] = float(BC.probe_v(f["path"]).get("duration") or 0)
+            except Exception:
+                durs[rel] = 0.0
+        total_sec = sum(durs.values())
+        bar = LiveBar("转码", total_sec=total_sec).start()
+
+        slot_pool = list(range(max(1, args.jobs)))
+        slot_lock = threading.Lock()
+
+        def take_slot():
+            with slot_lock:
+                return slot_pool.pop(0) if slot_pool else 0
+
+        def give_back(sl):
+            with slot_lock:
+                if sl not in slot_pool:
+                    slot_pool.append(sl)
 
         def conv(rel, f, dst):
-            info = BC.probe_v(f["path"])
-            os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
-            tmp = dst + ".part"
-            ok, note, _ = step_convert(f["path"], tmp, info, args, enc, quiet=True)
-            if not ok:
-                try:
-                    os.remove(tmp)
-                except Exception:
-                    pass
-                return rel, False, note
-            os.replace(tmp, dst)
-            return rel, True, note
+            sl = take_slot()
+            base = os.path.basename(rel)
+            bar.update(sl, name=base[:14], dur=durs.get(rel, 0.0), pos=0.0)
+            try:
+                info = BC.probe_v(f["path"])
+                os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+                tmp = dst + ".part"
+                ok, note, _ = step_convert(
+                    f["path"], tmp, info, args, enc, quiet=True,
+                    on_progress=lambda t: bar.update(sl, pos=t))
+                if not ok:
+                    try:
+                        os.remove(tmp)
+                    except Exception:
+                        pass
+                    bar.drop(sl)
+                    return rel, False, note
+                os.replace(tmp, dst)
+                bar.update(sl, done=True)
+                bar.drop(sl)
+                return rel, True, note
+            finally:
+                give_back(sl)
 
+        t0 = time.time()
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
             futs = {ex.submit(conv, *x): x for x in todo}
             for n, fu in enumerate(as_completed(futs), 1):
                 rel, ok, note = fu.result()
                 mark = "✓" if ok else "✗"
-                say(f"[{n}/{len(todo)}] {rel[-40:]:<42} {note}", mark)
-        say(f"转码阶段完成，{time.time()-t0:.0f} 秒", "✓")
+                print()
+                say(f"[{n}/{len(todo)}] {os.path.basename(rel)[:30]:<32} {note}", mark)
+        bar.stop()
+        say(f"① 转码完成，{time.time()-t0:.0f} 秒"
+            f"（{total_sec/60:.0f} 分钟的视频，"
+            f"{total_sec/max(1, time.time()-t0):.1f} 倍速）", "✓")
 
     # ── 阶段 B：并发识别 + 整理 ──
     if args.no_asr:
@@ -249,13 +400,39 @@ def prewarm(files, args, out_root, enc, cache_path, cache):
         flush_cache()
         return rel, len(cues), note
 
+    bar2 = LiveBar("识别", total_items=len(todo)).start()
+    slot_lock2 = threading.Lock()
+    pool2 = list(range(max(1, args.asr_jobs)))
+
+    def take2():
+        with slot_lock2:
+            return pool2.pop(0) if pool2 else 0
+
+    def back2(sl):
+        with slot_lock2:
+            if sl not in pool2:
+                pool2.append(sl)
+
+    def asr_ai_slot(rel, f, dst):
+        sl = take2()
+        bar2.update(sl, name=os.path.basename(rel)[:14])
+        try:
+            r = asr_ai(rel, f, dst)
+        finally:
+            bar2.update(sl, done=True)
+            bar2.drop(sl)
+            back2(sl)
+        return r
+
     with ThreadPoolExecutor(max_workers=max(1, args.asr_jobs)) as ex:
-        futs = {ex.submit(asr_ai, *x): x for x in todo}
+        futs = {ex.submit(asr_ai_slot, *x): x for x in todo}
         for n, fu in enumerate(as_completed(futs), 1):
             rel, n_cues, note = fu.result()
             mark = "✓" if n_cues else "✗"
-            say(f"[{n}/{len(todo)}] {rel[-40:]:<42} {n_cues} 句", mark)
-    say(f"识别阶段完成，{time.time()-t0:.0f} 秒", "✓")
+            print()
+            say(f"[{n}/{len(todo)}] {os.path.basename(rel)[:30]:<32} {n_cues} 句", mark)
+    bar2.stop()
+    say(f"② 识别完成，{time.time()-t0:.0f} 秒", "✓")
 
 
 def step_feishu(ep, md, args, env):

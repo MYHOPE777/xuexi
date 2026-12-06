@@ -397,7 +397,8 @@ def browser_ok(info: dict, path: str) -> bool:
     return info.get("acodec", "") in ("aac", "mp3", "")
 
 
-def _run_ffmpeg(cmd, duration: float, quiet: bool = False):
+def _run_ffmpeg(cmd, duration: float, quiet: bool = False,
+                on_progress=None):
     """跑 ffmpeg，顺便画个进度条。返回 (是否成功, 最后一行输出)。"""
     proc = subprocess.Popen(
         cmd, stdin=subprocess.DEVNULL,
@@ -412,14 +413,20 @@ def _run_ffmpeg(cmd, duration: float, quiet: bool = False):
         if not line.startswith(("out_time", "frame=", "fps=", "speed=", "progress=", "dup_frames", "drop_frames", "bitrate", "total_size", "stream_")):
             tail = line
         m = re.search(r"out_time=(\d+):(\d+):([\d.]+)", line)
-        if m and duration > 0 and not quiet:
+        if m and duration > 0:
             t = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+            if on_progress:
+                # 交给调用方画，并发时不打架
+                on_progress(t)
+                continue
+            if quiet:
+                continue
             pct = max(0, min(99, int(t / duration * 100)))
             filled = pct * 30 // 100
             sys.stdout.write("\r      [" + "#" * filled + "." * (30 - filled) + f"] {pct:3d}%")
             sys.stdout.flush()
     proc.wait()
-    if duration > 0 and not quiet:
+    if duration > 0 and not quiet and not on_progress:
         sys.stdout.write("\r" + " " * 48 + "\r")
         sys.stdout.flush()
     return proc.returncode == 0, tail

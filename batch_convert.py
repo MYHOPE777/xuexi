@@ -280,7 +280,8 @@ def _ffmpeg_cmd(src, dst, height, crf, enc, hw_decode):
                "-f", "mp4", dst])
 
 
-def transcode(src, dst, height, crf, enc, info=None, action="encode", quiet=False):
+def transcode(src, dst, height, crf, enc, info=None, action="encode",
+              quiet=False, on_progress=None):
     """产出一个 mp4。action=remux 只换壳，action=encode 才真转。"""
     info = info or probe_v(src)
     dur = info.get("duration", 0) or 0
@@ -295,7 +296,7 @@ def transcode(src, dst, height, crf, enc, info=None, action="encode", quiet=Fals
         cmd = ["ffmpeg", "-y", "-nostdin", "-loglevel", "error",
                "-i", src, "-map", "0:v:0", "-map", "0:a:0?",
                "-c", "copy", "-movflags", "+faststart", "-f", "mp4", dst]
-        ok, tail = B._run_ffmpeg(cmd, 0, quiet)
+        ok, tail = B._run_ffmpeg(cmd, 0, quiet, on_progress)
         if ok and os.path.exists(dst):
             return True, f"换壳 {time.time() - t0:.0f} 秒"
         return False, (tail or "ffmpeg 报错")[-300:]
@@ -308,7 +309,8 @@ def transcode(src, dst, height, crf, enc, info=None, action="encode", quiet=Fals
         note = "＋显卡解码" if hw else "（CPU 解码）"
         say(f"转码 {describe_codec(info)} {h}p → H.264 8bit "
             f"{min(height, h) if h else height}p（{who}{note}）", "▸")
-        ok, tail = B._run_ffmpeg(_ffmpeg_cmd(src, dst, height, crf, enc, hw), dur, quiet)
+        ok, tail = B._run_ffmpeg(_ffmpeg_cmd(src, dst, height, crf, enc, hw),
+                                dur, quiet, on_progress)
         if ok and os.path.exists(dst):
             sec = time.time() - t0
             spd = f"，{dur / sec:.0f} 倍速" if dur > 0 and sec > 0 else ""
