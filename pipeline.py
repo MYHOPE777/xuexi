@@ -66,6 +66,29 @@ def save_json(path, obj):
     os.replace(tmp, path)
 
 
+def upsert_episode(data_path, ep, course=""):
+    """把一集写进 data.json。已有同 id 的替换，没有就追加。"""
+    d = load_json(data_path, {"course": "", "episodes": []})
+    if not d.get("episodes"):
+        d["episodes"] = []
+    if course and not d.get("course"):
+        d["course"] = course
+    eps = d["episodes"]
+    for i, e in enumerate(eps):
+        if str(e.get("id")) == str(ep.get("id")):
+            eps[i] = ep
+            break
+    else:
+        eps.append(ep)
+    eps.sort(key=lambda e: str(e.get("id", "")))
+    # 写字幕很长的东西用紧凑格式，省体积
+    tmp = data_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, data_path)
+    return len(eps)
+
+
 def free_gb(path):
     p = os.path.abspath(path)
     while p and not os.path.exists(p):
@@ -107,8 +130,7 @@ def step_asr(mp4, args):
 
 
 def step_ai(cues, title, args):
-    """③ DeepSeek 整理出结构。"""
-    import asr_cloud  # noqa: F401  确保环境准备好
+    """③ DeepSeek 整理：运营视角 + 主播视角 + 共用的原话/关键词/导图。"""
     cfg = {
         "key": os.environ.get("LLM_API_KEY") or os.environ.get("DEEPSEEK_API_KEY", ""),
         "base": os.environ.get("LLM_BASE_URL", "https://api.deepseek.com"),
@@ -117,18 +139,7 @@ def step_ai(cues, title, args):
     }
     if not cfg["key"]:
         raise RuntimeError("keys.env 里没有 LLM_API_KEY")
-
-    body = B.build_transcript_text(cues)
-    user = B.USER_PROMPT.format(ep=title, body=body)
-    last = None
-    for attempt in range(3):
-        try:
-            raw = B.llm_chat(B.SYS_PROMPT, user, cfg)
-            return B.normalize_ai(B.extract_json(raw))
-        except Exception as ex:
-            last = ex
-            time.sleep(2 + attempt * 3)
-    raise RuntimeError(f"DeepSeek 失败：{last}")
+    return B.make_ai(cues, title, cfg)
 
 
 def step_feishu(ep, md, args, env):
@@ -169,6 +180,8 @@ def main():
     ap.add_argument("--hotword", default="",
                     help="识别热词，空格分隔")
 
+    ap.add_argument("--data", default=os.path.join(HERE, "data.json"),
+                    help="课程数据写哪个文件（默认 data.json）")
     ap.add_argument("--keep-video", action="store_true", help="原视频不删")
     ap.add_argument("--keep-mp4", action="store_true", help="转好的 mp4 也不留着")
     ap.add_argument("--force", action="store_true", help="做过的也重做")
@@ -255,6 +268,19 @@ def main():
         print()
         return 0
 
+    # 集号接着已有的往下排，不然会把 01/02/03 覆盖掉
+    _d = load_json(args.data, {"episodes": []})
+    _ids = []
+    for _e in (_d.get("episodes") or []):
+        try:
+            _ids.append(int(str(_e.get("id", "0")).lstrip("0") or 0))
+        except ValueError:
+            pass
+    id_base = max(_ids) if _ids else 0
+    if id_base:
+        say(f"data.json 里已有 {len(_d.get('episodes') or [])} 集，"
+            f"新的从第 {id_base + 1} 集开始编号", "▸")
+
     stats = {"ok": 0, "fail": 0}
     t_all = time.time()
 
@@ -336,7 +362,29 @@ def main():
                 say(f"写飞书失败：{e}", "!")
             save_json(state_path, state)
 
-        # ── ⑤ 删原视频 ──
+        # ── ⑤ 写进 data.json（不然字幕和总结算完就没了）──
+        if cues:
+            eid = f"{id_base + i:02d}"
+            rel_src = os.path.join(f["rel_dir"], f["name"]) if f["rel_dir"] else f["name"]
+            ep_j = {
+                "id": eid,
+                "title": stem,
+                "chapter": f["rel_dir"].split(os.sep)[0] if f["rel_dir"] else "",
+                "video": rel_src,
+                "duration": round(info.get("duration", 0), 1),
+                "videoWeb": os.path.relpath(dst, HERE).replace("\\", "/"),
+                "cues": cues,
+                "ai": ai or {},
+            }
+            try:
+                n = upsert_episode(args.data, ep_j,
+                                   os.path.basename(os.path.abspath(args.src)))
+                say(f"写进 data.json（现在 {n} 集）", "✓")
+                rec["in_data"] = True
+            except Exception as e:
+                say(f"写 data.json 失败：{e}", "!")
+
+        # ── ⑥ 删原视频 ──
         if not args.keep_video:
             try:
                 os.remove(f["path"])

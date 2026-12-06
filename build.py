@@ -515,86 +515,200 @@ def transcribe(path: str, model_size: str, device: str) -> list[dict]:
 # ══════════════════════ 模型总结 ══════════════════════
 
 SYS_PROMPT = (
-    "你是给做直播带货的老板写课程笔记的。你只根据给出的字幕工作，不补充字幕里没有的知识。"
+    "你是给直播带货团队写课程笔记的。你只根据给出的字幕工作，不补充字幕里没有的知识。"
     "你写的东西必须能让人第二天直接照着做，不是听完就忘的空话。"
     "你的输出必须是纯 JSON 对象，不要任何解释、不要 markdown 代码块围栏。"
 )
 
-USER_PROMPT = """下面是一门课第 {ep} 集的字幕，每行格式是 [时间戳] 内容。
+# ── 两个学员角色，看同一集，关注点完全不同 ──
+VIEWS = {
+    "operator": {
+        "label": "运营视角",
+        "who": "投手 / 运营，管流量、管数据、管投放",
+        "focus": (
+            "流量结构（曝光、进入率、千次、UV）、人群标签怎么看、"
+            "出价与预算怎么调、开播时段与节奏、转化链路哪一环断了、"
+            "什么指标到什么数值该做什么动作"
+        ),
+        "example_ok": (
+            "罗盘看曝光和千次两个点：7 到 11 是极度精准，"
+            "11 到 15 相对精准，15 到 20 只是有标签，20 以上标签就飞了——"
+            "所以曝光涨了但转化掉了，先去看千次是不是掉了"
+        ),
+        "example_bad": "要关注人群标签，把流量做精准",
+    },
+    "host": {
+        "label": "主播视角",
+        "who": "主播 / 场控，站在镜头前，管节奏和话术",
+        "focus": (
+            "什么时机说什么话、上场后先做什么、怎么接上一句、"
+            "冷场了怎么救、有人拍/没人拍分别怎么反应、"
+            "具体话术怎么念、动作配合（打开链接、点关注）"
+        ),
+        "example_ok": (
+            "上车后只讲保障话术：运费险、7天无理由，一边说一边把链接打开，"
+            "不要回公屏；说完等 3 到 5 秒，没人拍就说"
+            "「我看到李哥明哥已经下了，我老慌啊」，别硬逼"
+        ),
+        "example_bad": "要多互动，提升直播间氛围",
+    },
+}
 
-请通读，然后输出一个 JSON 对象，字段如下：
+VIEW_PROMPT = """下面是一门课第 {ep} 集的字幕，每行格式是 [时间戳] 内容。
+
+这次只写 **{label}** 的内容 —— 读者是{who}，他关心的是：{focus}。
+跟这个角色无关的内容，一个字都不要写。
+
+输出一个 JSON 对象：
 
 {{
-  "oneLine": "40 字以内。说清这一集解决什么问题、给出什么方法。不要写“讲了…”，要写“遇到…就…”",
+  "oneLine": "站在{label}角度，40 字内说清这一集能解决什么问题。要写「遇到…就…」，不要写「讲了…」",
 
   "sections": [
     {{
       "t": "这一段的起始时间戳，原样复制字幕里的某个 [时间戳]，例如 00:03:21",
-      "title": "这一段的主题，12 字以内",
-      "points": [
-        "一条要点。必须包含：做什么动作 + 凭什么判断 + 具体数字或原话",
-        "……"
-      ]
+      "title": "主题，12 字以内",
+      "points": ["一条要点，写清：做什么动作 + 凭什么判断 + 具体数字或原话"]
     }}
   ],
 
   "playbook": [
-    "把这一集的方法整理成能照着做的步骤，一步一句话，按先后顺序",
+    "把这个角色能照着做的步骤按先后顺序列出来，一步一句",
     "……"
   ],
 
-  "quotes": [
-    {{"t": "时间戳，原样复制", "text": "老师说的原话，一字不改，连语气词都留着"}}
-  ],
-
-  "mindmap": "markdown 标题大纲。第一行 # 主题，然后 ## 一级分支，### 二级，#### 叶子。最多 4 层、40 行",
-
-  "keywords": ["关键术语，8~12 个"],
+  "pitfalls": ["这个角色容易搞错的地方，说清错在哪、正确该怎么做"],
 
   "questions": [
-    {{"q": "考自己的问题，要具体到能一句话答上来",
-       "a": "答案，20 字以上，不能写“见视频”",
+    {{"q": "考自己的问题，具体到能一句话答上来",
+       "a": "答案，20 字以上，不能写「见视频」",
        "t": "对应时间戳，原样复制"}}
-  ],
-
-  "pitfalls": ["容易搞错 / 踩坑的地方，说清错在哪、正确该怎么做"]
+  ]
 }}
 
-═══ 要点怎么写才算合格 ═══
+═══ 合格与不合格 ═══
 
-❌ 不合格（太虚，听完还是不会做）：
-   "这时候要去逼单，但不能强硬"
-   "要看罗盘的曝光来判断人群"
+❌ 不合格（太虚）：
+   {bad}
 
-✅ 合格（带动作、带判据、带数字）：
-   "上车后只讲保障话术——运费险、7天无理由，一边说一边把链接打开让大家拍，别回公屏"
-   "憋了那么久，正常 3 到 5 秒就该有人拍；超过 5 秒还没动静，说明前面把话术掉了、没洗透"
+✅ 合格（带动作、判据、数字）：
+   {good}
 
-写要点的规矩：
-1. 老师报了数字，必须原样搬进来（7 到 11、3 到 5 秒、20 单、7 杠 3、2.3 元）。
-   数字后面要跟上它指的是什么，别只丢一个数。
-2. 老师给了话术原句，就抄原句，不要转述成“讲一些关于…的话”。
-3. 一条只讲一件事，30~60 字。宁可多写几条，不要挤成一句。
-4. 这几类词一律不许出现：重视、注意、要用心、要灵活、多加练习、因人而异、视情况而定、做好服务。
-   出现就等于没写。
+规矩：
+1. 老师报了数字，原样搬进来，并且说清这个数指的是什么。
+   只丢一个数字不算写清。
+2. 老师给了原话，就抄原话，不要转述。
+3. 一条只讲一件事，30~60 字。宁可多写几条。
+4. 这几类词一律不许出现：重视、注意、要用心、要灵活、多加练习、因人而异、
+   视情况而定、做好服务、提升氛围。出现就等于没写。
 5. 每段 4~8 条要点。
-6. **必须按时间顺序覆盖全片。** 最后一段的起始时间要接近片尾（比如一集 16 分钟，
-   最后一段应该落在 13 分钟之后）。漏掉后半段等于没做完。
-7. 全片要点总数不少于 30 条。宁可多切几段，也不要漏内容。
-
-═══ 其它字段 ═══
-
-- playbook：从"打开直播间"到"成交"的顺序步骤，6~10 步。每步都写清"什么时候做、做什么、做到什么程度"。
-- quotes：挑 8~15 句最值钱的原话——口诀、判断标准、反驳客户的话。必须是字幕里真实出现的句子。
-- questions：12~18 条。答案要有信息量，别只说"对的/不是的"。
-- pitfalls：说清"错在哪 + 正确怎么做"，不要只说"注意别搞错"。
-- 时间戳一律用 "HH:MM:SS"，从下面字幕里复制，不要自己算。
+6. **必须按时间顺序覆盖全片**，最后一段要接近片尾。漏掉后半段等于没做完。
+7. 全片要点总数不少于 20 条。
+8. 时间戳一律 "HH:MM:SS"，从下面字幕复制，不要自己算。
 
 只输出 JSON。
 
 字幕内容：
 {body}
 """
+
+
+def view_prompt(view: str, ep: str, body: str) -> str:
+    v = VIEWS[view]
+    return VIEW_PROMPT.format(
+        ep=ep, label=v["label"], who=v["who"], focus=v["focus"],
+        bad=v["example_bad"], good=v["example_ok"], body=body)
+
+
+# 共用部分：原话、关键词、导图（不分视角）
+SHARED_PROMPT = """下面是一门课第 {ep} 集的字幕。
+
+只提取三样东西，跟视角无关，整集共用：
+
+{{
+  "quotes": [
+    {{"t": "时间戳，原样复制", "text": "老师说的原话，一字不改，连语气词都留着"}}
+  ],
+  "keywords": ["关键术语，8~12 个"],
+  "mindmap": "markdown 标题大纲。第一行 # 主题，然后 ## 一级分支，### 二级，#### 叶子。最多 4 层、40 行"
+}}
+
+quotes 挑 8~15 句最值钱的——口诀、判断标准、反驳客户的话、能直接念的话术。
+必须是字幕里真实出现的句子，不许改写成书面语。
+
+只输出 JSON。
+
+字幕内容：
+{body}
+"""
+
+
+def make_ai(cues: list, title: str, cfg: dict) -> dict:
+    """一次生成两个视角 + 共用部分。返回合并后的 ai 字典。"""
+    body = build_transcript_text(cues)
+    out = {"model": cfg.get("model", ""), "views": {}}
+
+    for view in ("operator", "host"):
+        raw = llm_chat(SYS_PROMPT, view_prompt(view, title, body), cfg)
+        part = normalize_view(extract_json(raw))
+        out["views"][view] = part
+
+    raw = llm_chat(SYS_PROMPT, SHARED_PROMPT.format(ep=title, body=body), cfg)
+    shared = extract_json(raw)
+    out["quotes"] = normalize_quotes(shared.get("quotes"))
+    out["keywords"] = [str(k).strip() for k in (shared.get("keywords") or [])
+                       if str(k).strip()]
+    out["mindmap"] = (shared.get("mindmap") or "").strip()
+
+    # 兼容旧字段：顶层放运营视角的内容，老页面不至于白屏
+    op = out["views"].get("operator") or {}
+    out["oneLine"] = op.get("oneLine", "")
+    out["sections"] = op.get("sections", [])
+    out["playbook"] = op.get("playbook", [])
+    out["pitfalls"] = op.get("pitfalls", [])
+    out["questions"] = op.get("questions", [])
+    return out
+
+
+def normalize_view(ai: dict) -> dict:
+    """整理单个视角的输出。"""
+    out = {
+        "oneLine": (ai.get("oneLine") or "").strip(),
+        "sections": [],
+        "playbook": [str(x).strip() for x in (ai.get("playbook") or [])
+                     if str(x).strip()],
+        "pitfalls": [str(x).strip() for x in (ai.get("pitfalls") or [])
+                     if str(x).strip()],
+        "questions": [],
+    }
+    for sec in ai.get("sections") or []:
+        pts = [str(x).strip() for x in (sec.get("points") or []) if str(x).strip()]
+        if not pts and not sec.get("title"):
+            continue
+        out["sections"].append({
+            "t": round(to_sec(sec.get("t", 0)), 1),
+            "title": str(sec.get("title") or "").strip(),
+            "points": pts,
+        })
+    for q in ai.get("questions") or []:
+        if not q.get("q"):
+            continue
+        out["questions"].append({
+            "q": str(q.get("q")).strip(),
+            "a": str(q.get("a") or "").strip(),
+            "t": round(to_sec(q.get("t", 0)), 1),
+        })
+    return out
+
+
+def normalize_quotes(items) -> list:
+    out = []
+    for q in items or []:
+        txt = str((q or {}).get("text") or "").strip()
+        if not txt:
+            continue
+        out.append({"t": round(to_sec((q or {}).get("t", 0)), 1), "text": txt})
+    return out
 
 
 def llm_chat(system: str, user: str, cfg: dict) -> str:

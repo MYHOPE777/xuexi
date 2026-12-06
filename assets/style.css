@@ -637,3 +637,16 @@ html{
 #mapBox .markmap-node div{ font-size: 13.5px; }
 /* 连线加一点点透明度 */
 #mapBox .markmap-link{ opacity: .85; }
+
+/* ═══ 总结页：运营 / 主播 视角切换 ═══ */
+.tab .pov-bar{
+  display:flex; gap:6px; margin:0 0 12px;
+  background:var(--bg3); padding:4px; border-radius:9px; width:fit-content;
+}
+.tab .pov{
+  padding:6px 16px; font-size:13px; font-weight:600;
+  background:transparent; color:var(--dim);
+  border:0; border-radius:6px; cursor:pointer;
+}
+.tab .pov:hover{ color:var(--fg); }
+.tab .pov.on{ background:var(--accent); color:#fff; }

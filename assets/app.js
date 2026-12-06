@@ -1049,23 +1049,38 @@ function renderSummary() {
     return;
   }
 
+  // 两个视角：运营看数据，主播看话术。老数据没有 views 就用顶层的。
+  const views = ai.views || {};
+  const POV = [
+    ['operator', '运营视角', '管流量和数据'],
+    ['host', '主播视角', '管节奏和话术'],
+  ].filter(([k]) => views[k]);
+  const wantPov = S.pov || LS.get('cp.pov', 'operator');
+  let v = views[wantPov] ? wantPov : (POV[0] ? POV[0][0] : '');
+  const povData = views[v] || ai;
+
   let h = '';
-  if (ai.oneLine) {
-    h += `<div class="oneliner"><span class="lbl">一句话总结</span>${esc(ai.oneLine)}</div>`;
+  if (POV.length > 1) {
+    h += '<div class="pov-bar">' + POV.map(([k, label, hint]) =>
+      `<button class="pov${k === v ? ' on' : ''}" data-pov="${k}"
+               title="${esc(hint)}">${label}</button>`).join('') + '</div>';
+  }
+  if (povData.oneLine) {
+    h += `<div class="oneliner"><span class="lbl">一句话总结</span>${esc(povData.oneLine)}</div>`;
   }
   if ((ai.keywords || []).length) {
     h += `<div class="kw">${ai.keywords.map(k => `<span>${esc(k)}</span>`).join('')}</div>`;
   }
 
-  if ((ai.playbook || []).length) {
+  if ((povData.playbook || []).length) {
     h += `<div class="sec-h">照着做</div><ol class="playbook">`;
-    for (const step of ai.playbook) h += `<li>${esc(step)}</li>`;
+    for (const step of povData.playbook) h += `<li>${esc(step)}</li>`;
     h += `</ol>`;
   }
 
-  if ((ai.sections || []).length) {
+  if ((povData.sections || []).length) {
     h += `<div class="sec-h">分段要点</div>`;
-    for (const s of ai.sections) {
+    for (const s of povData.sections) {
       h += `<div class="point-block">
         <div class="pt">
           ${s.t !== undefined && s.t !== null
@@ -1090,15 +1105,22 @@ function renderSummary() {
     h += `</div>`;
   }
 
-  if ((ai.pitfalls || []).length) {
+  if ((povData.pitfalls || []).length) {
     h += `<div class="sec-h">易错点</div>
-      <div class="pitfall"><ul>${ai.pitfalls.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
+      <div class="pitfall"><ul>${povData.pitfalls.map(p => `<li>${esc(p)}</li>`).join('')}</ul></div>`;
   }
 
   box.innerHTML = h;
   box.scrollTop = 0;
   box.querySelectorAll('.ts-btn').forEach(b => {
     b.onclick = () => seek(+b.dataset.t + 0.01, true);
+  });
+  box.querySelectorAll('.pov').forEach(b => {
+    b.onclick = () => {
+      S.pov = b.dataset.pov;
+      LS.set('cp.pov', S.pov);
+      renderSummary();
+    };
   });
 }
 
