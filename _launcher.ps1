@@ -57,7 +57,8 @@ $MENU = @(
     @{ k = '1'; t = '打开学习页面'; d = '本机看，手机连同一个 WiFi 也能看' }
     @{ k = '2'; t = '打开管理后台'; d = '上传视频、改字幕、改总结' }
     @{ k = '3'; t = '环境体检';     d = '哪儿不对先跑这个' }
-    @{ k = '4'; t = '处理课程';     d = '转码 + 识别 + 生成总结，很慢' }
+    @{ k = 'A'; t = '导入新课程';   d = '指一个目录，转码+识别+总结+改名+上线，全自动' }
+    @{ k = '4'; t = '处理课程';     d = '老的入口：只处理 课程\ 文件夹' }
     @{ k = '5'; t = '打包成网站';   d = '生成 dist\ 文件夹' }
     @{ k = '6'; t = '上传到服务器'; d = '传到腾讯云 COS' }
     @{ k = '7'; t = '改访问密码';   d = '改完自动打包上传' }
@@ -111,6 +112,26 @@ function Do-Action {
         '3' {
             Write-Host ''
             Py doctor.py
+        }
+        'A' {
+            Write-Host ''
+            Write-Host '  把一整个目录的课程入库：转码 → 识别 → 总结 → 改名 → 上线。' -ForegroundColor Green
+            Write-Host '  原视频处理完会删掉（网盘里还有就别担心）。' -ForegroundColor DarkGray
+            Write-Host ''
+            Write-Host '  提示：网盘还没下载完的（.baiduyun.p.downloading）会被跳过。' -ForegroundColor Yellow
+            Write-Host ''
+            $p = Read-Host '  把视频目录拖进来，然后回车'
+            $p = $p.Trim('"', "'", ' ').TrimEnd('\')
+            if (-not $p) { return }
+            if (-not (Test-Path $p)) {
+                Write-Host "  找不到这个目录：$p" -ForegroundColor Red
+                return
+            }
+            Write-Host ''
+            Py import_course.py --src $p --dry
+            Write-Host ''
+            if ((Read-Host '  确认开始？(y/n)') -notmatch '^[Yy]') { return }
+            Py import_course.py --src $p --yes
         }
         '4' {
             Write-Host ''
