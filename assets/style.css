@@ -650,3 +650,14 @@ html{
 }
 .tab .pov:hover{ color:var(--fg); }
 .tab .pov.on{ background:var(--accent); color:#fff; }
+
+/* 要点前面的时间戳：小、淡、可点 */
+.tab .point-block li > .ts-btn:first-child{
+  display:inline-block; margin-right:7px; padding:1px 6px;
+  font:11px ui-monospace,monospace; font-weight:500;
+  background:var(--bg3); color:var(--dim);
+  border:0; border-radius:4px; cursor:pointer; vertical-align:1px;
+}
+.tab .point-block li > .ts-btn:first-child:hover{
+  background:var(--accent); color:#fff;
+}

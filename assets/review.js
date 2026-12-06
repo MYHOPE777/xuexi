@@ -189,7 +189,8 @@ function renderScript() {
   for (const s of ai.sections) {
     h += `<div class="sc-card">
       <h4><span class="ts" data-t="${s.t}">${fmt(s.t)}</span>${esc(s.title || '')}</h4>
-      <ul>${(s.points || []).map(p => `<li>${esc(p)}</li>`).join('')}</ul>
+      <ul>${(s.points || []).map(p =>
+        `<li>${esc(typeof p === 'string' ? p : (p.text || ''))}</li>`).join('')}</ul>
     </div>`;
   }
   box.innerHTML = h;

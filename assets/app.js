@@ -1088,7 +1088,13 @@ function renderSummary() {
           <strong>${esc(s.title || '')}</strong>
         </div>
         ${(s.points || []).length
-          ? `<ul>${s.points.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
+          ? `<ul>${s.points.map(p => {
+              if (typeof p === 'string') return `<li>${esc(p)}</li>`;
+              const ts = (+p.t > 0)
+                ? `<button class="ts-btn" data-t="${+p.t}">${fmt(+p.t)}</button>`
+                : '';
+              return `<li>${ts}${esc(p.text || '')}</li>`;
+            }).join('')}</ul>` : ''}
       </div>`;
     }
   }
@@ -1152,7 +1158,9 @@ function outlineFrom(e) {
   if (ai.oneLine) out += `## ${ai.oneLine}\n`;
   for (const s of ai.sections || []) {
     out += `## ${s.title}\n`;
-    for (const p of s.points || []) out += `### ${p}\n`;
+    for (const p of s.points || []) {
+      out += `### ${typeof p === 'string' ? p : (p.text || '')}\n`;
+    }
   }
   return out;
 }

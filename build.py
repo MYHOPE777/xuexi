@@ -568,7 +568,10 @@ VIEW_PROMPT = """下面是一门课第 {ep} 集的字幕，每行格式是 [时�
     {{
       "t": "这一段的起始时间戳，原样复制字幕里的某个 [时间戳]，例如 00:03:21",
       "title": "主题，12 字以内",
-      "points": ["一条要点，写清：做什么动作 + 凭什么判断 + 具体数字或原话"]
+      "points": [
+        {{"t": "这条要点对应的时间戳，原样复制字幕里的某个 [时间戳]",
+          "text": "一条要点，写清：做什么动作 + 凭什么判断 + 具体数字或原话"}}
+      ]
     }}
   ],
 
@@ -605,6 +608,8 @@ VIEW_PROMPT = """下面是一门课第 {ep} 集的字幕，每行格式是 [时�
 6. **必须按时间顺序覆盖全片**，最后一段要接近片尾。漏掉后半段等于没做完。
 7. 全片要点总数不少于 20 条。
 8. 时间戳一律 "HH:MM:SS"，从下面字幕复制，不要自己算。
+9. 每条要点都要带 t —— 指回它出自哪一句。学员点一下要能跳到那段视频。
+   一条要点涉及好几句，就填最关键的那句。
 
 只输出 JSON。
 
@@ -682,7 +687,18 @@ def normalize_view(ai: dict) -> dict:
         "questions": [],
     }
     for sec in ai.get("sections") or []:
-        pts = [str(x).strip() for x in (sec.get("points") or []) if str(x).strip()]
+        pts = []
+        for x in (sec.get("points") or []):
+            if isinstance(x, dict):
+                txt = str(x.get("text") or "").strip()
+                if not txt:
+                    continue
+                pts.append({"t": round(to_sec(x.get("t", 0)), 1), "text": txt})
+            else:
+                txt = str(x).strip()
+                if txt:
+                    # 老格式没时间戳，先给个 0，页面会退化成不显示
+                    pts.append({"t": 0, "text": txt})
         if not pts and not sec.get("title"):
             continue
         out["sections"].append({

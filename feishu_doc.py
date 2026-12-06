@@ -171,17 +171,72 @@ class Feishu:
                       json={key: {"elements": elements}})
         return j.get("code") == 0
 
-    def replace_body(self, doc, blocks):
-        """把正文整段换成 blocks。
+    # 各种块里放文字的字段名
+    TEXT_KEYS = ("text", "heading1", "heading2", "heading3", "heading4",
+                 "heading5", "bullet", "ordered", "code", "quote")
 
-        飞书不让把文档删空（会报 1770001 invalid param），所以留第一个块，
-        把它改成新的第一个块，剩下的往后追加。返回 (删了几个, 改了几个)。
+    @classmethod
+    def block_text(cls, b):
+        """从块里把纯文字抠出来。"""
+        for k in cls.TEXT_KEYS:
+            v = b.get(k)
+            if isinstance(v, dict):
+                els = v.get("elements") or []
+                return "".join((e.get("text_run") or {}).get("content", "")
+                               for e in els)
+        return ""
+
+    # 能把文字原样重建的块类型
+    CLONE_KEYS = {2: "text", 3: "heading1", 4: "heading2", 5: "heading3",
+                  12: "bullet", 13: "ordered", 14: "code", 15: "quote"}
+
+    def clone_block(self, b):
+        """把一块转成可以重新创建的规格。不认识的类型返回 None。"""
+        bt = b.get("block_type")
+        key = self.CLONE_KEYS.get(bt)
+        if not key:
+            return None
+        return text_block(self.block_text(b), bt)
+
+    def replace_body(self, doc, blocks):
+        """把正文换成 blocks，但保留文档里的「我的补充」区。
+
+        做法：先把「我的补充」及之后的块取出来，正文全删、重写，
+        再把取出来的块追加到末尾。这样不依赖按位置插入 ——
+        飞书对 index 校验很严，实测 index=1 会报 1770001。
+
+        返回 (删了几个, 保住了几个)。
         """
         items = self.blocks(doc)
         page = next((b for b in items if b.get("block_type") == 1), None)
         kids = (page or {}).get("children") or []
         by_id = {b["block_id"]: b for b in items}
 
+        # ① 找「我的补充」，它和它后面的都算学员自己的
+        marker_at = None
+        for i, k in enumerate(kids):
+            if "我的补充" in self.block_text(by_id.get(k, {})):
+                marker_at = i
+                break
+
+        # 新建的文档子块是 0 个。直接写正文的话，我们的第一个标题会成为
+        # 文档的第一块 —— 而飞书的标题块改不了也删不掉，以后永远脏着。
+        # 所以先塞一个零宽占位，正文从第二块开始。
+        if not kids:
+            self.append(doc, [text_block("\u200b")])
+            items = self.blocks(doc)
+            page = next((b for b in items if b.get("block_type") == 1), None)
+            kids = (page or {}).get("children") or []
+            by_id = {b["block_id"]: b for b in items}
+
+        kept = []
+        if marker_at is not None:
+            for k in kids[marker_at:]:
+                c = self.clone_block(by_id.get(k, {}))
+                if c:
+                    kept.append(c)
+
+        # ② 正文全删（留第一个块做锚点）
         removed = 0
         if len(kids) > 1:
             j = self.call(
@@ -193,24 +248,29 @@ class Feishu:
                 raise SystemExit(f"  清空失败：{j.get('code')} {j.get('msg')}")
             removed = len(kids) - 1
 
-        if not kids:
-            self.append(doc, blocks)
-            return removed, 0
-
-        first = by_id.get(kids[0]) or {}
-        head = blocks[0]
-        if first.get("block_type") == head.get("block_type"):
-            key = HEAD_KEYS.get(head["block_type"]) or \
-                BODY_KEYS.get(head["block_type"]) or "text"
-            els = (head.get(key) or {}).get("elements") or []
-            if self._patch_elements(doc, first, els):
-                if len(blocks) > 1:
-                    self.append(doc, blocks[1:])
-                return removed, 1
-        # 类型对不上：把第一个块清空，然后全部往后追加
-        self._patch_elements(doc, first, [])
+        # ③ 第一个块放一个零宽字符当占位。
+        #    飞书的两条限制逼出来的写法：
+        #      · 不允许把文档删空，最后一个块删不掉
+        #      · 标题块（heading）根本改不了，PATCH 一律 1770001
+        #    所以第一个块永远只当占位，正文从第二块开始，重建时它不用动。
+        #    用零宽空格而不是空字符串，是防止飞书把空段落自动清掉。
+        if kids:
+            first = by_id.get(kids[0]) or {}
+            if first.get("block_type") == 2:
+                self._patch_elements(
+                    doc, first, [{"text_run": {"content": "\u200b"}}])
         self.append(doc, blocks)
-        return removed, 0
+
+        # ④ 补充区放回最后；没有就建一个
+        if kept:
+            self.append(doc, kept)
+        else:
+            self.append(doc, [
+                text_block("✍️ 我的补充", B_H2),
+                text_block("上面这些是程序生成的，重建时会覆盖；"
+                           "这一行以下随便写，程序永远不动。"),
+            ])
+        return removed, len(kept)
 
     def clear(self, doc):
         """兼容老调用：把正文清空到一个空段落。"""
@@ -344,6 +404,12 @@ def ts(sec):
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
+def ts_of(sec):
+    sec = int(sec or 0)
+    h, m, s = sec // 3600, (sec % 3600) // 60, sec % 60
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
 def episode_markdown(ep, course=""):
     ai = ep.get("ai") or {}
     L = []
@@ -381,7 +447,11 @@ def episode_markdown(ep, course=""):
     for sec in ai.get("sections") or []:
         L.append(f"## {sec.get('title', '')}")
         for p in sec.get("points") or []:
-            L.append(f"- {p}")
+            if isinstance(p, dict):
+                ts = ts_of(p.get("t", 0))
+                L.append(f"- [{ts}] {p.get('text', '')}")
+            else:
+                L.append(f"- {p}")
         L.append("")
 
     if ai.get("questions"):

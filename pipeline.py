@@ -122,7 +122,14 @@ def step_convert(src, dst, info, args, enc):
 
 
 def step_asr(mp4, args):
-    """② 语音识别，本地跑，0 元。返回 cues。"""
+    """② 语音识别。按 keys.env 里的 ASR_PROVIDER 走，默认云端 Qwen。"""
+    import asr_cloud as A
+    cfg = A.asr_config()
+    if args.hotword and not cfg.get("hotword"):
+        cfg["hotword"] = args.hotword
+    if cfg.get("native") in ("qwen", "volc") or cfg.get("provider") != "local":
+        cues = A.transcribe_cloud(mp4, cfg)
+        return cues, f"{cfg.get('label', '')} / {cfg.get('model', '')}"
     import asr_funasr as AF
     cues, note = AF.transcribe_funasr(
         mp4, device=args.device, verbose=True, hotword=args.hotword)
@@ -281,7 +288,7 @@ def main():
         say(f"data.json 里已有 {len(_d.get('episodes') or [])} 集，"
             f"新的从第 {id_base + 1} 集开始编号", "▸")
 
-    stats = {"ok": 0, "fail": 0}
+    stats = {"ok": 0, "fail": 0, "skip": 0}
     t_all = time.time()
 
     for i, f in enumerate(files, 1):
@@ -296,6 +303,19 @@ def main():
         say(f"[{i}/{len(files)}]  {rel}   {f['size']/(1024**2):.0f} MB", "★")
 
         info = BC.probe_v(f["path"])
+
+        # 同一个视频在两个盘各有一份：时长精确到 0.1 秒都一样，就当成重复
+        _dur = round(info.get("duration", 0), 1)
+        if _dur > 0:
+            _eps = load_json(args.data, {}).get("episodes") or []
+            _dup = next((e for e in _eps
+                         if abs(float(e.get("duration") or 0) - _dur) < 0.6), None)
+            if _dup and not args.force:
+                say(f"跳过：时长跟「{_dup.get('title')}」一样（{_dur/60:.1f} 分钟），"
+                    f"同一个视频", "✓")
+                stats["skip"] = stats.get("skip", 0) + 1
+                continue
+
         need = f["size"] * 2 / (1024 ** 3) + 1
         if free_gb(out_root) < need:
             say(f"空间不够：要 {need:.1f} GB，只剩 {free_gb(out_root):.1f} GB", "✗")
@@ -407,7 +427,7 @@ def main():
 
     print()
     print("  " + "═" * 62)
-    print(f"  完成 {stats['ok']}   失败 {stats['fail']}   "
+    print(f"  完成 {stats['ok']}   跳过 {stats['skip']}   失败 {stats['fail']}   "
           f"用了 {(time.time() - t_all)/60:.0f} 分钟")
     print()
 
