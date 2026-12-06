@@ -1111,8 +1111,14 @@ async function loadMapLib() {
   const [lib, view] = await withTimeout(Promise.all([
     import('https://cdn.jsdelivr.net/npm/markmap-lib@0.18/+esm'),
     import('https://cdn.jsdelivr.net/npm/markmap-view@0.18/+esm'),
-  ]), 7000);
-  S.mapLib = { Transformer: lib.Transformer, Markmap: view.Markmap };
+  ]), 20000);   // 首次要从 CDN 拉两个包，国内冷启动常超 7 秒，给足 20 秒
+  S.mapLib = {
+    Transformer: lib.Transformer,
+    Markmap: view.Markmap,
+    // color 如果直接传数组，markmap 会把它当函数调用，报 "i is not a function"。
+    // deriveOptions 负责把数组转成真正的 colorFn。
+    deriveOptions: view.deriveOptions,
+  };
   return S.mapLib;
 }
 
@@ -1140,9 +1146,10 @@ async function renderMap() {
   }
   if (S.mapMode === 'outline') { renderOutline(md); return; }
 
-  box.innerHTML = '<div class="empty" style="padding-top:40px">导图加载中…</div>';
+  box.innerHTML = '<div class="empty" style="padding-top:40px">导图加载中…<br>' +
+    '<span style="font-size:12px">第一次要联网拉导图库，稍等一下</span></div>';
   try {
-    const { Transformer, Markmap } = await loadMapLib();
+    const { Transformer, Markmap, deriveOptions } = await loadMapLib();
     box.innerHTML = '';
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('style', 'width:100%;height:100%;display:block');
@@ -1150,8 +1157,18 @@ async function renderMap() {
 
     const { root } = new Transformer().transform(md);
     if (S.map && S.map.destroy) S.map.destroy();
-    S.map = Markmap.create(svg,
-      { autoFit: true, duration: 320, spacingVertical: 12, paddingX: 12 }, root);
+    // markmap 默认是 d3 的深色调色板（深绿/深蓝/深红），
+    // 在深色背景上几乎看不见。换一组浅色，到第 2 层固定，不然太花。
+    const PALETTE = ['#8ab4ff', '#5ad1a5', '#ffc45c', '#ff8b82',
+                     '#c9a2ff', '#4dd8e6', '#ffd166', '#a8dadc',
+                     '#f4a261', '#90be6d'];
+    const derived = deriveOptions
+      ? deriveOptions({ color: PALETTE, colorFreezeLevel: 2 })
+      : {};
+    S.map = Markmap.create(svg, {
+      autoFit: true, duration: 320, spacingVertical: 12, paddingX: 12,
+      ...derived,
+    }, root);
   } catch {
     renderOutline(md, '导图库没加载上（可能没网），已切成大纲视图');
   }

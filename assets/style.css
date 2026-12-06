@@ -621,3 +621,19 @@ html{
   border-radius:5px;
 }
 .tab .quote-row .qt{ flex:1; min-width:0; line-height:1.65; }
+
+/* ═══ 导图可读性：markmap 默认深色文字，深色背景上看不见 ═══ */
+#mapBox .markmap{
+  --markmap-text-color: #e6edf3;
+  --markmap-circle-open-bg: #0d1420;
+  --markmap-circle-open-stroke: #64748b;
+  --markmap-code-bg: rgba(255,255,255,.07);
+  --markmap-code-color: #e6edf3;
+  --markmap-a-color: #8ab4ff;
+  --markmap-a-hover-color: #b3ccff;
+  --markmap-highlight-bg: rgba(68,76,255,.28);
+}
+/* 节点文字稍大一点，密也不至于糊 */
+#mapBox .markmap-node div{ font-size: 13.5px; }
+/* 连线加一点点透明度 */
+#mapBox .markmap-link{ opacity: .85; }
