@@ -175,6 +175,8 @@ def make_title(ep, used, cfg, B):
     raw = B.llm_chat(B.SYS_PROMPT, body, cfg)
     j = B.extract_json(raw)
     t = str(j.get("title") or "").strip().strip("《》「」\"'。.")
+    # 模型偶尔会多打空格，文件名里两个空格很丑
+    t = re.sub(r"\s+", " ", t).strip()
     return t
 
 

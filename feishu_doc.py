@@ -289,6 +289,16 @@ class Feishu:
         save_registry(reg)
         return doc, node, True
 
+    def rename_node(self, space_id, node_token, title):
+        """改 wiki 页面的标题。ensure_doc 只会建不会改，改名字得单独叫这个。"""
+        if not node_token:
+            return False
+        j = self.call(
+            "POST",
+            f"/wiki/v2/spaces/{space_id}/nodes/{node_token}/update_title",
+            json={"title": str(title)[:200]})
+        return j.get("code") == 0
+
     def create_wiki_doc(self, space_id, parent_token, title):
         j = self.call("POST", f"/wiki/v2/spaces/{space_id}/nodes",
                       json={"obj_type": "docx", "node_type": "origin",

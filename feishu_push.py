@@ -205,8 +205,17 @@ def main():
         say(f"[{i}/{len(eps)}] {title}", "★")
         try:
             blocks = build_blocks(ep, cross)
-            doc = fs.ensure_doc(f"{course}-{ep['id']}", title,
-                                node["space_id"], node["node_token"])[0]
+            key = f"{course}-{ep['id']}"
+            doc, page_node, _ = fs.ensure_doc(key, title,
+                                              node["space_id"], node["node_token"])
+            # 旧页面改了名的话，把 wiki 上的标题也一起改掉，
+            # 不然点进去内容换了、标题还是老的
+            reg = FD.load_registry()
+            if page_node and reg.get(key, {}).get("title") != title:
+                if fs.rename_node(node["space_id"], page_node, title):
+                    reg[key] = {**reg.get(key, {}), "title": title}
+                    FD.save_registry(reg)
+                    say("页面标题也改了", "▸")
             say(f"文档 {doc}，{len(blocks)} 个块", "▸")
             removed, kept = fs.replace_body(doc, blocks)
             say(f"清掉 {removed} 块，保住补充区 {kept} 块", "✓")
