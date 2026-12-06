@@ -944,6 +944,16 @@ def main():
             "cues": cues,
         }
 
+        # 后台改过的名字要留住，别被「按文件名重算」冲掉。
+        # 改了名会打标记，有标记就以人改的为准。
+        _prev = old.get(eid) or {}
+        if _prev.get("titleEdited") and _prev.get("title"):
+            ep["title"] = _prev["title"]
+            ep["titleEdited"] = True
+        if _prev.get("chapterEdited"):
+            ep["chapter"] = _prev.get("chapter") or ""
+            ep["chapterEdited"] = True
+
         # ── 2. 转成网页能播的版本 ──
         if not browser_ok(info, vpath):
             if args.convert is False:

@@ -590,3 +590,22 @@ html{
   border-color: #4a6fa5; color: #9fc3f5; background: #16263b;
 }
 .nv-folder:hover{ background: #1d3a5a }
+
+/* ═══ 两层目录：章节 → 集 ═══ */
+#epList li.chap-head{
+  display:flex; align-items:center; gap:6px;
+  margin:10px 0 2px; padding:6px 8px;
+  font-size:12px; font-weight:600;
+  color:var(--fg); background:var(--bg3);
+  border-radius:6px; cursor:pointer; user-select:none;
+}
+#epList li.chap-head:hover{ filter:brightness(1.15); }
+#epList li.chap-head .caret{ flex:none; width:10px; font-size:10px; opacity:.7; }
+#epList li.chap-head .chap-name{
+  flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+#epList li.chap-head .chap-n{
+  flex:none; font:11px ui-monospace,monospace; opacity:.6;
+  background:rgba(255,255,255,.08); padding:1px 6px; border-radius:8px;
+}
+#epList li.ep-item{ padding-left:18px; }

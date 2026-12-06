@@ -173,26 +173,70 @@ let localBlobUrl = null;      // 当前正在用的那个本地文件
 const LOCAL = new Map();      // 集号 → {url,name,dur}   一次选多个时都存这里
 
 /* ---------------- 左侧列表 ---------------- */
+const NO_CHAP = '（未分章节）';
+const foldedChaps = new Set();      // 折叠起来的章节
+
+function chapterOf(e) {
+  return (e.chapter || '').trim() || NO_CHAP;
+}
+
 function renderSidebar() {
   const q = el.epFilter.value.trim().toLowerCase();
   el.epList.innerHTML = '';
-  S.data.episodes.forEach((e, i) => {
-    const id = epId(e, i);
-    const st = +LS.get('cp.status.' + id, 0);
-    const title = e.title || `第 ${id} 集`;
-    if (q && !(`${id} ${title}`.toLowerCase().includes(q))) return;
 
-    const li = document.createElement('li');
-    li.className = `st-${st}` + (i === S.ep ? ' active' : '');
-    li.dataset.i = i;
-    const hasLocal = LOCAL.has(i);
-    li.innerHTML =
-      `<span class="dot"></span>` +
-      `<span class="num">${esc(id)}</span>` +
-      `<span class="t">${esc(title)}</span>` +
-      (hasLocal ? `<span class="loc" title="已有本地视频">📁</span>` : '');
-    li.onclick = () => select(i);
-    el.epList.appendChild(li);
+  // 先按出现顺序收集章节，再分两层渲染
+  const order = [];
+  S.data.episodes.forEach(e => {
+    const c = chapterOf(e);
+    if (!order.includes(c)) order.push(c);
+  });
+  const onlyOne = order.length <= 1 && order[0] === NO_CHAP;
+
+  order.forEach(ch => {
+    const items = [];
+    S.data.episodes.forEach((e, i) => {
+      if (chapterOf(e) !== ch) return;
+      const id = epId(e, i);
+      const title = e.title || `第 ${id} 集`;
+      // 搜索时章节也参与匹配，搜"微客"能带出整章
+      if (q && !(`${id} ${title} ${ch}`.toLowerCase().includes(q))) return;
+      items.push([e, i, id, title]);
+    });
+    if (!items.length) return;
+
+    // 只有一个「未分章节」时不用画章节头，保持干净
+    if (!onlyOne) {
+      const closed = foldedChaps.has(ch);
+      const head = document.createElement('li');
+      head.className = 'chap-head';
+      head.innerHTML =
+        `<span class="caret">${closed ? '▸' : '▾'}</span>` +
+        `<span class="chap-name">${esc(ch)}</span>` +
+        `<span class="chap-n">${items.length}</span>`;
+      head.onclick = () => {
+        if (foldedChaps.has(ch)) foldedChaps.delete(ch);
+        else foldedChaps.add(ch);
+        renderSidebar();
+      };
+      el.epList.appendChild(head);
+      if (closed) return;
+    }
+
+    items.forEach(([e, i, id, title]) => {
+      const st = +LS.get('cp.status.' + id, 0);
+      const li = document.createElement('li');
+      li.className = `st-${st}` + (i === S.ep ? ' active' : '') +
+        (onlyOne ? '' : ' ep-item');
+      li.dataset.i = i;
+      const hasLocal = LOCAL.has(i);
+      li.innerHTML =
+        `<span class="dot"></span>` +
+        `<span class="num">${esc(id)}</span>` +
+        `<span class="t">${esc(title)}</span>` +
+        (hasLocal ? `<span class="loc" title="已有本地视频">📁</span>` : '');
+      li.onclick = () => select(i);
+      el.epList.appendChild(li);
+    });
   });
 }
 

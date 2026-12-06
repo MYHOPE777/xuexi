@@ -15,6 +15,7 @@
     dirty: false,
     tab: 'subs',
     jobTimer: null,
+    folded: new Set(),   // 折叠起来的章节名
   };
 
   /* ---------------- 小工具 ---------------- */
@@ -93,21 +94,70 @@
     return f;
   }
 
+  const NO_CHAP = '（未分章节）';
+
+  function chaptersOf() {
+    // 按出现顺序收集章节名，空章节归到「未分章节」
+    const seen = [];
+    S.episodes.forEach(e => {
+      const c = (e.chapter || '').trim() || NO_CHAP;
+      if (!seen.includes(c)) seen.push(c);
+    });
+    return seen;
+  }
+
+  function renderChapterOptions() {
+    const dl = $('#chapterOptions');
+    if (!dl) return;
+    dl.innerHTML = chaptersOf()
+      .filter(c => c !== NO_CHAP)
+      .map(c => `<option value="${esc(c)}"></option>`)
+      .join('');
+  }
+
   function renderEps() {
     const ul = $('#epList');
     ul.innerHTML = '';
     $('#epCount').textContent = S.episodes.length + ' 集';
+    renderChapterOptions();
 
-    S.episodes.forEach((e, i) => {
-      const li = document.createElement('li');
-      if (i === S.cur) li.classList.add('active');
-      const miss = epStatus(e);
-      li.innerHTML =
-        `<span class="num">${esc(e.id || (i + 1))}</span>` +
-        `<span class="t">${esc(e.title || '(无标题)')}</span>` +
-        (miss.length ? `<span class="flag" title="${esc(miss.join('、'))}">⚠</span>` : '');
-      li.onclick = () => selectEp(i);
-      ul.appendChild(li);
+    // 两层：章节 → 集
+    const order = chaptersOf();
+    order.forEach(ch => {
+      const items = [];
+      S.episodes.forEach((e, i) => {
+        const c = (e.chapter || '').trim() || NO_CHAP;
+        if (c === ch) items.push([e, i]);
+      });
+
+      // 章节头（可点折叠）
+      const head = document.createElement('li');
+      head.className = 'chap-head';
+      const closed = S.folded.has(ch);
+      head.innerHTML =
+        `<span class="caret">${closed ? '▸' : '▾'}</span>` +
+        `<span class="chap-name">${esc(ch)}</span>` +
+        `<span class="chap-n">${items.length}</span>`;
+      head.onclick = () => {
+        if (S.folded.has(ch)) S.folded.delete(ch); else S.folded.add(ch);
+        renderEps();
+      };
+      ul.appendChild(head);
+
+      if (closed) return;
+
+      items.forEach(([e, i]) => {
+        const li = document.createElement('li');
+        li.className = 'ep-item';
+        if (i === S.cur) li.classList.add('active');
+        const miss = epStatus(e);
+        li.innerHTML =
+          `<span class="num">${esc(e.id || (i + 1))}</span>` +
+          `<span class="t">${esc(e.title || '(无标题)')}</span>` +
+          (miss.length ? `<span class="flag" title="${esc(miss.join('、'))}">⚠</span>` : '');
+        li.onclick = () => selectEp(i);
+        ul.appendChild(li);
+      });
     });
   }
 
@@ -159,6 +209,11 @@
     $('#editor').hidden = false;
 
     $('#epTitle').value = e.title || '';
+    $('#epChapter').value = e.chapter || '';
+    // 原文件名只给看不给改：改标题不该动磁盘上的文件
+    const src = e.video || e.videoWeb || '';
+    $('#epFile').textContent = src ? src.split('/').pop() : '（没有关联文件）';
+    $('#epFile').title = src || '没有关联文件';
     $('#epId').textContent = '第 ' + (e.id || (i + 1)) + ' 集';
     $('#epDur').textContent = fmtDur(e.duration);
 
@@ -673,10 +728,20 @@
     toast('已删除，记得保存');
   };
 
-  /* ---------------- 标题编辑 ---------------- */
+  /* ---------------- 标题 / 章节编辑 ---------------- */
   $('#epTitle').addEventListener('input', e => {
     if (S.cur < 0) return;
     S.episodes[S.cur].title = e.target.value;
+    S.episodes[S.cur].titleEdited = true;   // 打了标记，重建时不会被文件名冲掉
+    markDirty();
+    renderEps();
+  });
+
+  $('#epChapter').addEventListener('input', e => {
+    if (S.cur < 0) return;
+    const v = e.target.value.trim();
+    S.episodes[S.cur].chapter = v;
+    S.episodes[S.cur].chapterEdited = true;  // 同上
     markDirty();
     renderEps();
   });
