@@ -884,6 +884,12 @@ function renderSummary() {
     h += `<div class="kw">${ai.keywords.map(k => `<span>${esc(k)}</span>`).join('')}</div>`;
   }
 
+  if ((ai.playbook || []).length) {
+    h += `<div class="sec-h">照着做</div><ol class="playbook">`;
+    for (const step of ai.playbook) h += `<li>${esc(step)}</li>`;
+    h += `</ol>`;
+  }
+
   if ((ai.sections || []).length) {
     h += `<div class="sec-h">分段要点</div>`;
     for (const s of ai.sections) {
@@ -897,6 +903,18 @@ function renderSummary() {
           ? `<ul>${s.points.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
       </div>`;
     }
+  }
+
+  if ((ai.quotes || []).length) {
+    h += `<div class="sec-h">老师原话</div><div class="quotes">`;
+    for (const q of ai.quotes) {
+      h += `<div class="quote-row">` +
+        (q.t !== undefined && q.t !== null
+          ? `<button class="ts-btn" data-t="${+q.t}">${fmt(+q.t)}</button>`
+          : '') +
+        `<span class="qt">${esc(q.text)}</span></div>`;
+    }
+    h += `</div>`;
   }
 
   if ((ai.pitfalls || []).length) {

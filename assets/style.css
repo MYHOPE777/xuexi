@@ -609,3 +609,15 @@ html{
   background:rgba(255,255,255,.08); padding:1px 6px; border-radius:8px;
 }
 #epList li.ep-item{ padding-left:18px; }
+
+/* 总结页新增：照着做 / 老师原话 */
+.tab .playbook{ margin:6px 0 14px; padding-left:22px; }
+.tab .playbook li{ margin:6px 0; line-height:1.6; }
+.tab .quotes{ margin:6px 0 14px; }
+.tab .quote-row{
+  display:flex; gap:8px; align-items:flex-start;
+  padding:7px 10px; margin:5px 0;
+  background:var(--bg3); border-left:3px solid var(--accent);
+  border-radius:5px;
+}
+.tab .quote-row .qt{ flex:1; min-width:0; line-height:1.65; }
