@@ -1058,8 +1058,6 @@ def main():
         print()
         print(f'    cmd /c mklink /J "{link_path}" "{video_dir}"')
         print()
-        print("  或者一条命令自动搞定：")
-        print(f'    powershell -ExecutionPolicy Bypass -File setup-storage.ps1 -Path "{video_dir}"')
         print()
         sys.exit(1)
 
