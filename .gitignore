@@ -84,3 +84,7 @@ _t_ui/
 _t1/
 # 课件图片由 build_materials.py 生成，不入库
 courses/*/materials/
+
+# NAS 部署时本机的真实路径，别提交
+deploy/nas/.env
+deploy/nas/tailscale/

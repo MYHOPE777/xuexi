@@ -111,6 +111,40 @@ def strip_video(data):
     return n
 
 
+def _basename(p):
+    """从 'E:/转码完成/xx/01 流量.mp4' 里取出文件名。"""
+    return str(p or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+
+
+def link_media(data, prefix):
+    """把视频 / 音频改成「站内相对地址」——给 NAS、自建服务器用。
+
+    为什么需要：网页和视频放在同一台机器、同一个源，
+    浏览器直接就能播，不用再让学员选文件夹（最初那个麻烦的根治办法）。
+
+    中文名和空格要做 URL 编码，不然地址里带空格浏览器打不开。
+    """
+    from urllib.parse import quote
+    pre = prefix.rstrip("/") + "/"
+    audio_only = bool(data.get("audioOnly"))
+    n = 0
+    for e in data.get("episodes", []):
+        b = _basename(e.get("videoWeb") or e.get("video"))
+        for k in ("video", "videoIpad", "videoWeb"):
+            e.pop(k, None)
+        if b and not audio_only:
+            e["videoWeb"] = pre + quote(b)
+            n += 1
+
+        # 纯音频课：本地那份 m4a 一起搬进站里，不再依赖云
+        ab = _basename(e.get("audioWeb"))
+        if ab:
+            e["audio"] = pre + quote(ab)
+        e.pop("audioWeb", None)
+    data["videoMode"] = "server"
+    return n
+
+
 def encrypt_data(obj, password):
     """用密码把课程数据加密。浏览器端用相同参数解密。
 
@@ -233,6 +267,9 @@ def main():
                     help="把课程内容整个加密（更强，但改密码要重新加密整块数据）")
     ap.add_argument("--gate", default="",
                     help="只加一道门口密码，数据本身不加密（改密码只改一个小文件）")
+    ap.add_argument("--media", default="",
+                    help="视频放在站内这个子目录（例如 media）——给 NAS / 自建服务器用，"
+                         "不留地址的话浏览器只能靠学员选文件夹")
     args = ap.parse_args()
 
     # --gate：顺手把 gate.json 生成出来，省得再跑一次 setpass.py
@@ -303,8 +340,12 @@ def main():
             continue
         dst = os.path.join(out, f)
         if f == "data.json":
-            # 默认把服务器视频地址去掉，强制走本地文件
-            if not args.with_video:
+            if args.media:
+                # NAS / 自建服务器：视频就在站里，填相对地址
+                n = link_media(data, args.media)
+                say(f"已把 {n} 集视频改成站内地址 {args.media}/…", "▸")
+            elif not args.with_video:
+                # 默认把服务器视频地址去掉，强制走本地文件
                 n = strip_video(data)
                 say(f"已移除 {n} 个服务器视频地址（改为选本地文件）", "▸")
             if args.password:

@@ -175,8 +175,9 @@ CARD = """  <a class="card" href="__ID__/">
   </a>"""
 
 
-def write_chooser(courses):
+def write_chooser(courses, root=None):
     """根目录放一个选择页。"""
+    root = root or DIST
     cards, total = [], 0
     for c in courses:
         total += c["count"]
@@ -200,23 +201,24 @@ def write_chooser(courses):
     html = (CHOOSER
             .replace("__TOTAL__", f"{len(courses)} 门课，共 {total} 集")
             .replace("__CARDS__", "\n".join(cards)))
-    p = os.path.join(DIST, "index.html")
+    p = os.path.join(root, "index.html")
     with io.open(p, "w", encoding="utf-8", newline="\n") as f:
         f.write(html)
-    shutil.copy2(p, os.path.join(DIST, "index"))
+    shutil.copy2(p, os.path.join(root, "index"))
     return p
 
 
-def copy_materials(cid):
+def copy_materials(cid, root=None):
     """把处理好的课件图片搬到站点目录里。
 
     build_materials.py 产出在 courses/<id>/materials/，
     package.py 只认固定的 SHELL_FILES，所以这里单独搬一次。
     """
+    root = root or DIST
     src = os.path.join(COURSES, cid, "materials")
     if not os.path.isdir(src):
         return 0
-    dst = os.path.join(DIST, cid, "materials")
+    dst = os.path.join(root, cid, "materials")
     if os.path.exists(dst):
         shutil.rmtree(dst)
     shutil.copytree(src, dst)
@@ -224,16 +226,83 @@ def copy_materials(cid):
     return n
 
 
-def build_one(c, keep_report=True):
-    """打一门课到 dist/<id>/"""
-    out = os.path.join(DIST, c["id"])
-    say(f"打包 {c['name']}（{c['count']} 集）→ dist/{c['id']}/", "▸")
+def _src_of(p):
+    """data.json 里的地址可能写成 E:/xx/yy.mp4（正斜杠），转成本机路径。"""
+    s = str(p or "").strip()
+    if not s:
+        return ""
+    if len(s) > 1 and s[1] == ":":
+        return s.replace("/", os.sep)
+    return ""
+
+
+def link_media_files(cid, out_dir, copy=False):
+    """把视频 / 音频真的放进 <课>/media/ —— 给 NAS 用。
+
+    同一块盘上用硬链接：一个字节都不多占，建完就能整套拷走。
+    跨盘或者硬链接不支持时才真复制（copy=True 才允许，几十 GB 得等）。
+    """
+    dp = os.path.join(COURSES, cid, "data.json")
+    with io.open(dp, encoding="utf-8") as f:
+        data = json.load(f)
+    audio_only = bool(data.get("audioOnly"))
+    media_dir = os.path.join(out_dir, "media")
+    os.makedirs(media_dir, exist_ok=True)
+
+    linked = copied = missing = 0
+    total_bytes = 0
+    for e in data.get("episodes", []):
+        cand = []
+        if not audio_only:
+            cand.append(e.get("videoWeb") or e.get("video"))
+        a = e.get("audioWeb")
+        if a:
+            cand.append(a)
+        for raw in cand:
+            src = _src_of(raw)
+            if not src:
+                continue
+            name = os.path.basename(src)
+            if not name or not os.path.isfile(src):
+                missing += 1
+                continue
+            dst = os.path.join(media_dir, name)
+            if os.path.exists(dst):
+                continue
+            try:
+                os.link(src, dst)
+                linked += 1
+            except OSError:
+                if not copy:
+                    missing += 1
+                    continue
+                shutil.copy2(src, dst)
+                copied += 1
+            total_bytes += os.path.getsize(src)
+
+    if linked:
+        say(f"硬链接 {linked} 个媒体文件（不占额外空间）", "✓")
+    if copied:
+        say(f"真复制 {copied} 个媒体文件，{total_bytes/1024**3:.1f} GB", "✓")
+    if missing:
+        say(f"{missing} 个找不到（源文件不在了，或跨盘不能硬链接）", "!")
+    return linked + copied
+
+
+def build_one(c, root=None, media=None):
+    """打一门课到 <root>/<id>/"""
+    root = root or DIST
+    out = os.path.join(root, c["id"])
+    where = "NAS 版" if media else "网站"
+    say(f"打包 {c['name']}（{c['count']} 集）→ {where} {out}", "▸")
     cmd = [sys.executable, "-u", os.path.join(HERE, "package.py"),
            "--data", os.path.join("courses", c["id"], "data.json"),
            "--out", out]
+    if media:
+        cmd += ["--media", media]
     r = subprocess.run(cmd, cwd=HERE)
     if r.returncode == 0:
-        n = copy_materials(c["id"])
+        n = copy_materials(c["id"], root)
         if n:
             say(f"课件 {n} 个文件也搬过去了", "▸")
     return r.returncode == 0
@@ -243,6 +312,11 @@ def main():
     ap = argparse.ArgumentParser(description="打包多门课程")
     ap.add_argument("only", nargs="*", help="只打这几门（默认全部）")
     ap.add_argument("--list", action="store_true", help="列出有哪些课")
+    ap.add_argument("--nas", default="",
+                    help="另外打一份 NAS / 自建服务器用的到指定目录："
+                         "视频填站内相对地址，并把媒体文件链接进 <课>/media/")
+    ap.add_argument("--copy-media", action="store_true",
+                    help="配合 --nas：跨盘不能硬链接时，改成真复制（几十 GB，慢）")
     args = ap.parse_args()
 
     courses = scan()
@@ -300,6 +374,48 @@ def main():
         print(f"    https://xuexi.bzfeicui.com/{c['id']}/")
     print(f"    https://xuexi.bzfeicui.com/          ← 选择页")
     print()
+
+    # ── 顺手再打一份 NAS 版 ──
+    if args.nas:
+        print()
+        print("  " + "═" * 60)
+        print("  NAS 版（视频填站内地址，浏览器不用选文件夹）")
+        print("  " + "═" * 60)
+        root = args.nas if os.path.isabs(args.nas) else os.path.join(HERE, args.nas)
+        os.makedirs(root, exist_ok=True)
+        for c in todo:
+            if not build_one(c, root=root, media="media"):
+                ok = False
+                continue
+            got = link_media_files(c["id"], os.path.join(root, c["id"]),
+                                   copy=args.copy_media)
+            if not got:
+                say("这一门没有可链接的媒体文件", "!")
+        pn = write_chooser(courses, root)
+        say(f"选择页 {pn}", "✓")
+        # 报表：能一起带上就带上
+        for f in ("report.html", "report_data.json"):
+            src = os.path.join(DIST, f)
+            if os.path.isfile(src):
+                shutil.copy2(src, os.path.join(root, f))
+                say(f"{f} 也带上了", "▸")
+        repo = os.path.join(root, "report")
+        if os.path.isfile(os.path.join(root, "report.html")):
+            shutil.copy2(os.path.join(root, "report.html"), repo)
+
+        gb = 0
+        for _r, _d, fs in os.walk(root):
+            for f in fs:
+                try:
+                    gb += os.path.getsize(os.path.join(_r, f))
+                except OSError:
+                    pass
+        print()
+        say(f"NAS 版输出：{root}", "★")
+        say(f"合计 {gb/1024**3:.1f} GB（其中视频是大头）", "·")
+        say("把整个文件夹拷到 NAS，再用 deploy/nas 里的 nginx 配置起服务", "·")
+        print()
+
     return 0 if ok else 1
 
 
