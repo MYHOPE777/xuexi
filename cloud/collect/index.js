@@ -1,0 +1,114 @@
+/**
+ * 学习行为收集（腾讯云云函数 SCF，Node 18）
+ *
+ * 干什么：
+ *   网页把学员点术语的记录 POST 上来，这里存成一个对象到 COS。
+ *   攒够之后用 merge_study_log.py 分析，看哪些词最陌生。
+ *
+ * 为什么需要它：
+ *   网页是纯静态的，localStorage 只存在学员自己手机里。
+ *   要自动汇总就得有个地方能接收 —— 就是这个函数。
+ *
+ * 部署：见同目录 DEPLOY.md，或者跑 python deploy_scf.py
+ *
+ * 环境变量（在函数配置里设）：
+ *   COS_BUCKET   桶名，形如 course-1251234567
+ *   COS_REGION   地域，形如 ap-chengdu
+ *   LOG_PREFIX   日志前缀，默认 study-logs/
+ *   ALLOW_ORIGIN 跨域来源，填你的网站域名
+ *
+ * 注意：这个函数用「函数运行时自带的密钥」（SCF 会注入 TENCENTCLOUD_SECRETID
+ *      / TENCENTCLOUD_SECRETKEY），不需要把密钥写进代码。
+ */
+'use strict';
+
+const COS = require('cos-nodejs-sdk-v5');
+
+const BUCKET = process.env.COS_BUCKET;
+const REGION = process.env.COS_REGION || 'ap-chengdu';
+const PREFIX = process.env.LOG_PREFIX || 'study-logs/';
+const ORIGIN = process.env.ALLOW_ORIGIN || '*';
+
+function cors() {
+  return {
+    'Access-Control-Allow-Origin': ORIGIN,
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '86400',
+  };
+}
+
+function reply(statusCode, body) {
+  return {
+    statusCode,
+    headers: { 'Content-Type': 'application/json;charset=utf-8', ...cors() },
+    body: JSON.stringify(body),
+  };
+}
+
+/** 只留需要的字段，别把无关的东西存进桶里 */
+function clean(d) {
+  const hits = {};
+  for (const [k, v] of Object.entries(d.hits || {}).slice(0, 500)) {
+    hits[String(k).slice(0, 40)] = {
+      term: String((v && v.term) || k).slice(0, 40),
+      n: Math.min(9999, Number(v && v.n) || 1),
+      eps: (Array.isArray(v && v.eps) ? v.eps : []).slice(0, 50).map(String),
+    };
+  }
+  const missing = {};
+  for (const [k, v] of Object.entries(d.missing || {}).slice(0, 500)) {
+    missing[String(k).slice(0, 40)] = {
+      term: String((v && v.term) || k).slice(0, 40),
+      n: Math.min(9999, Number(v && v.n) || 1),
+      eps: (Array.isArray(v && v.eps) ? v.eps : []).slice(0, 50).map(String),
+    };
+  }
+  return { hits, missing };
+}
+
+exports.main_handler = async (event) => {
+  const method = (event.httpMethod || '').toUpperCase();
+  if (method === 'OPTIONS') return reply(204, {});
+  if (method !== 'POST') return reply(405, { ok: false, error: 'only POST' });
+
+  let body;
+  try {
+    const raw = event.isBase64Encoded
+      ? Buffer.from(event.body || '', 'base64').toString('utf8')
+      : (event.body || '{}');
+    body = JSON.parse(raw);
+  } catch (e) {
+    return reply(400, { ok: false, error: 'bad json' });
+  }
+
+  // 学员标识：前端生成一个随机串存在 localStorage 里，不涉及个人信息
+  const sid = String(body.sid || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  if (!sid) return reply(400, { ok: false, error: 'missing sid' });
+
+  const data = clean(body);
+  const day = new Date().toISOString().slice(0, 10);
+  // 一个学员一天一个文件，覆盖写；体积可控，也方便直接看
+  const key = `${PREFIX}${day}/${sid}.json`;
+
+  const cos = new COS({
+    SecretId: process.env.TENCENTCLOUD_SECRETID,
+    SecretKey: process.env.TENCENTCLOUD_SECRETKEY,
+    SessionToken: process.env.TENCENTCLOUD_SESSIONTOKEN,
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      cos.putObject({
+        Bucket: BUCKET,
+        Region: REGION,
+        Key: key,
+        Body: JSON.stringify({ sid, at: new Date().toISOString(), ...data }),
+        ContentType: 'application/json',
+      }, (err, d) => (err ? reject(err) : resolve(d)));
+    });
+    return reply(200, { ok: true, key });
+  } catch (e) {
+    return reply(500, { ok: false, error: String(e && e.message || e).slice(0, 200) });
+  }
+};

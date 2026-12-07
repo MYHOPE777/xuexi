@@ -45,6 +45,7 @@ const el = {
   follow:    $('#follow'),
   subsList:  $('#subsList'),
   btnFold:   $('#btnFold'),
+  btnStudyLog: $('#btnStudyLog'),
   tabSum:    $('#tab-sum'),
   tabCards:  $('#tab-cards'),
   mapBox:    $('#mapBox'),
@@ -1359,6 +1360,31 @@ el.btnNoteDownload.onclick = () => {
 };
 
 if (el.btnRestore) el.btnRestore.onclick = reGrantFolder;
+
+/* 导出学习记录：学员查过哪些术语、哪些词没收录。
+   纯本地记录，点一下就下载一个 json，发给助教做统计。 */
+if (el.btnStudyLog) el.btnStudyLog.onclick = () => {
+  if (!window.CpTerm) return;
+  const log = window.CpTerm.exportLog();
+  const payload = {
+    kind: 'study-log',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    course: S.data ? S.data.course : '',
+    ...log,
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 1)],
+    { type: 'application/json;charset=utf-8' });
+  const a2 = document.createElement('a');
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`
+    + `-${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}`;
+  a2.href = URL.createObjectURL(blob);
+  a2.download = `学习记录-${stamp}.json`;
+  a2.click();
+  setTimeout(() => URL.revokeObjectURL(a2.href), 4000);
+  showToast('学习记录已下载，发给助教就行');
+};
 
 // 调试用：在控制台能手动调
 window.__CP__ = { ingestFiles, LOCAL, matchEpisode, probeDuration, scanDir, get S() { return S; } };
