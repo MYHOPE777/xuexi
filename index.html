@@ -23,6 +23,20 @@
 <div id="banner" hidden></div>
 <div id="drawerMask" hidden></div>
 
+<!-- 课件大图查看器 -->
+<div id="matView" hidden>
+  <div class="mv-bar">
+    <span class="mv-info" id="mvInfo"></span>
+    <span class="mv-spacer"></span>
+    <button id="mvPrev" title="上一张 (←)">‹</button>
+    <button id="mvNext" title="下一张 (→)">›</button>
+    <button id="mvClose" title="关闭 (Esc)">✕</button>
+  </div>
+  <div class="mv-stage" id="mvStage">
+    <img id="mvImg" alt="">
+  </div>
+</div>
+
 <div id="app">
 
   <!-- ============ 左：课程目录 ============ -->
@@ -83,6 +97,9 @@
       <button id="btnPickLocal" class="icon-btn" title="选视频（可多选）">📁</button>
       <button id="btnPickFolder" class="icon-btn" title="选整个文件夹">📂</button>
       <a id="btnDownload2" class="icon-btn dl-btn" target="_blank" rel="noopener noreferrer" title="从网盘下载本集" hidden>⬇</a>
+      <input type="range" id="foldSeek" class="fold-seek" min="0" max="1000"
+             value="0" step="1" title="拖动跳转">
+      <span class="fold-time" id="foldTime">0:00</span>
       <div class="bar-title" id="epTitle">—</div>
       <button id="btnStatus" class="status-badge" title="点一下切换学习状态">初学</button>
     </div>
@@ -95,6 +112,7 @@
       <button data-tab="sum">总结</button>
       <button data-tab="map">导图</button>
       <button data-tab="cards">卡片</button>
+      <button data-tab="mats" id="tabMatsBtn">课件</button>
       <button data-tab="note">笔记</button>
     </nav>
 
@@ -119,6 +137,8 @@
       </div>
 
       <div class="tab" id="tab-cards" hidden></div>
+
+      <div class="tab" id="tab-mats" hidden></div>
 
       <div class="tab" id="tab-note" hidden>
         <div class="note-tools">

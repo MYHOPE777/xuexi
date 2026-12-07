@@ -699,7 +699,152 @@ html{
 }
 /* 收起后底部加一条提示，免得不知道声音还在放 */
 #app.vid-fold #stage::after{
-  content: '📻 只听声音（再点 📻 展开画面）';
+  content: var(--fold-hint, '📻 只听声音（再点 📻 展开画面）');
   display: block; padding: 6px 12px 0;
   font-size: 11.5px; color: var(--dim); text-align: center;
+}
+
+/* ===================== 课件 ===================== */
+.mats-head{
+  padding: 10px 2px 4px; font-size: 12.5px; color: var(--dim);
+}
+.mats-group{ margin-bottom: 18px; }
+.mats-title{
+  font-size: 13px; font-weight: 600; color: var(--fg);
+  margin: 10px 0 9px; display: flex; align-items: center; gap: 8px;
+}
+.mats-title span{
+  font-size: 11px; font-weight: 400; color: var(--dim);
+  background: var(--bg3); border-radius: 20px; padding: 1px 8px;
+}
+.mats-grid{
+  display: grid; gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+}
+.mat-cell{
+  position: relative; padding: 0; border: 1px solid var(--line);
+  border-radius: 7px; overflow: hidden; background: var(--bg3);
+  cursor: zoom-in; aspect-ratio: 4/3; display: block;
+}
+.mat-cell img{
+  width: 100%; height: 100%; object-fit: cover; display: block;
+  transition: transform .18s;
+}
+.mat-cell:hover img{ transform: scale(1.06); }
+.mat-cell:hover{ border-color: #33415c; }
+.mat-cell i{
+  position: absolute; right: 4px; bottom: 4px; font-style: normal;
+  font-size: 10px; color: #fff; background: rgba(0,0,0,.62);
+  border-radius: 4px; padding: 1px 5px;
+}
+
+/* 大图查看器 */
+#matView{
+  position: fixed; inset: 0; z-index: 90; background: rgba(4,7,12,.97);
+  display: flex; flex-direction: column;
+}
+#matView[hidden]{ display: none; }
+.mv-bar{
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,.08);
+  flex: 0 0 auto;
+}
+.mv-info{ font-size: 12.5px; color: #9aa7ba; font-variant-numeric: tabular-nums; }
+.mv-spacer{ flex: 1; }
+.mv-bar button{
+  width: 34px; height: 34px; border-radius: 8px; cursor: pointer;
+  background: rgba(255,255,255,.07); color: #e6edf3;
+  border: 1px solid rgba(255,255,255,.12); font-size: 17px; line-height: 1;
+}
+.mv-bar button:hover{ background: rgba(255,255,255,.14); }
+.mv-stage{
+  flex: 1; min-height: 0; display: flex; align-items: center;
+  justify-content: center; overflow: auto; padding: 10px;
+}
+.mv-stage img{
+  max-width: 100%; max-height: 100%; object-fit: contain;
+  border-radius: 4px; box-shadow: 0 8px 40px rgba(0,0,0,.55);
+}
+body.mat-open{ overflow: hidden; }
+
+/* ===================== 纯音频课 ===================== */
+/* 这门课的视频没有画面价值，收起时给个说明，别让人以为坏了 */
+#app.vid-fold .audio-hint{
+  display: flex; align-items: center; justify-content: center;
+  gap: 10px; padding: 14px; font-size: 13px; color: var(--dim);
+  border-bottom: 1px solid var(--line);
+}
+.audio-hint{ display: none; }
+.audio-hint b{ color: var(--fg); font-weight: 600; }
+/* 音频课：提示语换一句，说清楚本来就没画面 */
+#app[data-audiotrack="1"]{
+  --fold-hint: '🎧 这门课是录音，没有画面（再点 🎬 可以看现场）';
+}
+
+/* ============================================================
+   桌面端「收起视频」：把播放条变成悬浮胶囊
+   ------------------------------------------------------------
+   原来只在手机端好看（上下堆叠），桌面上右边那一列还占着位置，
+   收起来就是一大块黑。这里改成：
+     视频列宽度归零，字幕/总结占满
+     播放控制条浮到右下角，随时能暂停、拖进度、调速
+   ============================================================ */
+@media (min-width: 901px){
+  #app.vid-fold{
+    grid-template-columns: 250px 0 minmax(0, 1fr);
+    /* 手机那套规则把行拆成 auto/1fr 了，桌面上要并回一行，
+       否则面板只有半屏高，下面一片空 */
+    grid-template-rows: minmax(0, 1fr);
+  }
+  #app.vid-fold #stage{
+    overflow: visible; min-width: 0; border: 0;
+  }
+  /* 悬浮播放条 */
+  #app.vid-fold .video-bar{
+    position: fixed;
+    left: 50%; bottom: 18px; transform: translateX(-50%);
+    z-index: 60;
+    width: auto; max-width: min(92vw, 760px);
+    padding: 7px 14px 9px;
+    border-radius: 14px;
+    background: rgba(18, 24, 34, .94);
+    border: 1px solid var(--line);
+    box-shadow: 0 10px 34px rgba(0, 0, 0, .5);
+    backdrop-filter: blur(10px);
+    flex-wrap: nowrap;
+  }
+  #app.vid-fold .video-bar .status{ white-space: nowrap; }
+  /* 音频课在悬浮条上标一下，免得以为画面坏了 */
+  #app.vid-fold[data-audiotrack="1"] .video-bar::before{
+    content: '🎧';
+    font-size: 13px; margin-right: 2px; opacity: .8;
+  }
+  /* 收起后字幕区底部留出空间，别被悬浮条压住 */
+  #app.vid-fold .tab-body{ padding-bottom: 8px; }
+  #app.vid-fold #subsList,
+  #app.vid-fold #tab-sum,
+  #app.vid-fold #tab-mats{ padding-bottom: 84px; }
+}
+
+/* 收起后才出现的拖动条（视频被藏了，原生进度条摸不到） */
+.fold-seek{ display: none; }
+.fold-time{ display: none; }
+#app.vid-fold .fold-seek{
+  display: block; flex: 1 1 180px; min-width: 120px; max-width: 320px;
+  height: 4px; -webkit-appearance: none; appearance: none;
+  background: #2a3648; border-radius: 3px; outline: none; cursor: pointer;
+  margin: 0 4px;
+}
+#app.vid-fold .fold-seek::-webkit-slider-thumb{
+  -webkit-appearance: none; width: 13px; height: 13px; border-radius: 50%;
+  background: #7aa2ff; border: 0; cursor: pointer;
+  box-shadow: 0 0 0 3px rgba(122,162,255,.18);
+}
+#app.vid-fold .fold-seek::-moz-range-thumb{
+  width: 13px; height: 13px; border-radius: 50%; background: #7aa2ff;
+  border: 0; cursor: pointer;
+}
+#app.vid-fold .fold-time{
+  display: inline-block; font-size: 11.5px; color: var(--dim);
+  font-variant-numeric: tabular-nums; min-width: 38px; text-align: right;
 }

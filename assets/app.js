@@ -47,6 +47,8 @@ const el = {
   btnStudyLog: $('#btnStudyLog'),
   tabSum:    $('#tab-sum'),
   tabCards:  $('#tab-cards'),
+  tabMats:   $('#tab-mats'),
+  tabMatsBtn: $('#tabMatsBtn'),
   mapBox:    $('#mapBox'),
   btnMapFit: $('#btnMapFit'),
   btnMapOutline: $('#btnMapOutline'),
@@ -988,10 +990,20 @@ function applyFold(on) {
 
 function initFold() {
   if (!el.btnFold) return;
-  applyFold(LS.get(K('fold'), '0') === '1');
+  // 纯音频课（data.json 里 audioOnly:true）：画面没什么可看的，
+  // 默认就收起来，让字幕和总结占满屏。学员自己想看再点开。
+  // 给 #app 打个标记，CSS 就能按课程换提示语
+  const app = document.getElementById('app');
+  if (app && S.data) {
+    app.dataset.audiotrack = S.data.audioOnly ? '1' : '0';
+  }
+  const saved = LS.get(K('fold'), null);
+  let on = saved === '1';
+  if (saved === null && S.data && S.data.audioOnly) on = true;
+  applyFold(on);
   el.btnFold.onclick = () => {
-    const on = !document.getElementById('app').classList.contains('vid-fold');
-    applyFold(on);
+    const cur = !document.getElementById('app').classList.contains('vid-fold');
+    applyFold(cur);
   };
 }
 
@@ -1118,6 +1130,16 @@ document.addEventListener('keydown', ev => {
   const tag = (ev.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
 
+  // 大图查看器开着的时候，方向键翻图、Esc 关掉，
+  // 别的快捷键（空格暂停、Alt+方向切集）先让开
+  if (!$('#matView')?.hidden) {
+    if (ev.key === 'ArrowLeft') { ev.preventDefault(); stepMat(-1); return; }
+    if (ev.key === 'ArrowRight') { ev.preventDefault(); stepMat(1); return; }
+    if (ev.key === 'Escape') { ev.preventDefault(); closeMat(); return; }
+    if (ev.code === 'Space') { ev.preventDefault(); return; }
+    return;
+  }
+
   if (ev.altKey && ev.key === 'ArrowLeft') {
     ev.preventDefault(); select(Math.max(0, S.ep - 1)); return;
   }
@@ -1131,7 +1153,7 @@ document.addEventListener('keydown', ev => {
 function setTab(name) {
   S.tab = name;
   $$('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-  ['subs', 'sum', 'map', 'cards', 'note'].forEach(k => {
+  ['subs', 'sum', 'map', 'cards', 'mats', 'note'].forEach(k => {
     const t = $('#tab-' + k);
     if (t) t.hidden = k !== name;
   });
@@ -1140,6 +1162,7 @@ function setTab(name) {
   if (name === 'sum') renderSummary();
   if (name === 'map') renderMap();
   if (name === 'cards') renderCards();
+  if (name === 'mats') renderMats();
 }
 
 el.tabs.onclick = ev => {
@@ -1383,6 +1406,143 @@ function renderCards() {
     b.onclick = () => seek(+b.dataset.t + 0.01, true);
   });
 }
+
+
+/* ---------------- 收起时的拖动条 ---------------- */
+// 视频元素被藏起来后，原生进度条就摸不到了。
+// 所以在播放条里放一条自己的，只在收起时显示。
+(function bindFoldSeek() {
+  const sk = document.getElementById('foldSeek');
+  const tm = document.getElementById('foldTime');
+  if (!sk || !tm || !el.video) return;
+
+  let dragging = false;
+
+  el.video.addEventListener('timeupdate', () => {
+    if (dragging) return;
+    const d = el.video.duration || 0;
+    if (!d) return;
+    sk.value = Math.round(el.video.currentTime / d * 1000);
+    tm.textContent = fmt(el.video.currentTime);
+  });
+  el.video.addEventListener('loadedmetadata', () => {
+    sk.value = 0;
+    tm.textContent = fmt(0);
+  });
+
+  sk.addEventListener('input', () => {
+    dragging = true;
+    const d = el.video.duration || 0;
+    if (!d) return;
+    tm.textContent = fmt(sk.value / 1000 * d);
+  });
+  sk.addEventListener('change', () => {
+    const d = el.video.duration || 0;
+    if (d) el.video.currentTime = sk.value / 1000 * d;
+    dragging = false;
+  });
+  // 拖动时别被 timeupdate 抢回去
+  sk.addEventListener('pointerdown', () => { dragging = true; });
+  sk.addEventListener('pointerup', () => { dragging = false; });
+})();
+
+/* ---------------- 课件 ---------------- */
+// 资料是 build_materials.py 预先处理好的：缩略图 + 大图 + materials.json
+let MATS = null;          // {groups, items}
+let MAT_FLAT = [];        // 拍平成一维，方便左右翻页
+let MAT_IDX = -1;
+
+async function loadMats() {
+  if (MATS !== null) return MATS;
+  try {
+    const r = await fetch('materials/materials.json', { cache: 'no-store' });
+    if (!r.ok) throw 0;
+    MATS = await r.json();
+    // 完整信息在顶层 items 里（thumb/big/w/h/page），
+    // groups[].items 只存了 id。这里按 group 补上分组名。
+    const gname = {};
+    (MATS.groups || []).forEach(g => { gname[g.id] = g.name; });
+    MAT_FLAT = (MATS.items || []).map(it => ({
+      ...it, gname: gname[it.group] || '',
+    }));
+  } catch {
+    MATS = { groups: [], items: [] };
+    MAT_FLAT = [];
+  }
+  return MATS;
+}
+
+async function renderMats() {
+  if (!el.tabMats) return;
+  const box = el.tabMats;
+  box.innerHTML = '<div class="empty">正在加载课件…</div>';
+  const d = await loadMats();
+
+  // 没有资料就把这个页签藏起来，别碍眼
+  if (!MAT_FLAT.length) {
+    if (el.tabMatsBtn) el.tabMatsBtn.hidden = true;
+    box.innerHTML = '<div class="empty">这门课没有课件资料</div>';
+    return;
+  }
+
+  const total = MAT_FLAT.length;
+  let h = `<div class="mats-head">共 ${total} 张 ·
+    <span style="color:var(--dim)">点开可放大，左右方向键翻页</span></div>`;
+
+  for (const g of d.groups || []) {
+    const items = MAT_FLAT.filter(x => x.group === g.id);
+    if (!items.length) continue;
+    h += `<div class="mats-group"><div class="mats-title">${esc(g.name)}
+      <span>${items.length}</span></div><div class="mats-grid">`;
+    for (const it of items) {
+      h += `<button class="mat-cell" data-id="${it.id}">
+        <img loading="lazy" src="materials/${it.thumb}" alt="">
+        ${it.page ? `<i>P${it.page}</i>` : ''}
+      </button>`;
+    }
+    h += '</div></div>';
+  }
+  box.innerHTML = h;
+
+  box.querySelectorAll('.mat-cell').forEach(b => {
+    b.onclick = () => openMat(MAT_FLAT.findIndex(x => x.id === b.dataset.id));
+  });
+}
+
+function openMat(i) {
+  if (i < 0 || i >= MAT_FLAT.length) return;
+  MAT_IDX = i;
+  const it = MAT_FLAT[i];
+  const v = $('#matView');
+  $('#mvImg').src = 'materials/' + it.big;
+  $('#mvInfo').textContent = `${i + 1} / ${MAT_FLAT.length} · ${it.gname}` +
+    (it.page ? ` · 第 ${it.page} 页` : '');
+  v.hidden = false;
+  document.body.classList.add('mat-open');
+}
+
+function closeMat() {
+  $('#matView').hidden = true;
+  document.body.classList.remove('mat-open');
+  MAT_IDX = -1;
+}
+
+function stepMat(d) {
+  if (MAT_IDX < 0) return;
+  let i = MAT_IDX + d;
+  if (i < 0) i = MAT_FLAT.length - 1;
+  if (i >= MAT_FLAT.length) i = 0;
+  openMat(i);
+}
+
+(function bindMat() {
+  const v = $('#matView');
+  if (!v) return;
+  $('#mvClose').onclick = closeMat;
+  $('#mvPrev').onclick = () => stepMat(-1);
+  $('#mvNext').onclick = () => stepMat(1);
+  v.onclick = (ev) => { if (ev.target === v || ev.target.id === 'mvStage') closeMat(); };
+})();
 
 /* ---------------- 笔记 ---------------- */
 el.noteArea.oninput = () => {

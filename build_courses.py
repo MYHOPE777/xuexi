@@ -207,6 +207,23 @@ def write_chooser(courses):
     return p
 
 
+def copy_materials(cid):
+    """把处理好的课件图片搬到站点目录里。
+
+    build_materials.py 产出在 courses/<id>/materials/，
+    package.py 只认固定的 SHELL_FILES，所以这里单独搬一次。
+    """
+    src = os.path.join(COURSES, cid, "materials")
+    if not os.path.isdir(src):
+        return 0
+    dst = os.path.join(DIST, cid, "materials")
+    if os.path.exists(dst):
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    n = sum(len(fs) for _r, _d, fs in os.walk(dst))
+    return n
+
+
 def build_one(c, keep_report=True):
     """打一门课到 dist/<id>/"""
     out = os.path.join(DIST, c["id"])
@@ -215,6 +232,10 @@ def build_one(c, keep_report=True):
            "--data", os.path.join("courses", c["id"], "data.json"),
            "--out", out]
     r = subprocess.run(cmd, cwd=HERE)
+    if r.returncode == 0:
+        n = copy_materials(c["id"])
+        if n:
+            say(f"课件 {n} 个文件也搬过去了", "▸")
     return r.returncode == 0
 
 
