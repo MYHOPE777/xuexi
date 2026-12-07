@@ -66,6 +66,29 @@ const el = {
   nvHint:        $('#nvHint'),
 };
 
+/* 课程命名空间
+   多门课共用一个域名，如果 localStorage / IndexedDB 的键都一样，
+   换课就会串：微客的「04」和扫地僧的「04」共用一个键，
+   文件夹句柄也共用 —— 结果在扫地僧里放出了微客的视频。
+   所以所有「跟某门课绑定」的键前面都要加课程标识。 */
+let NS = 'cp.';
+let CKEY = '';
+
+function courseKey() {
+  const d = S.data || {};
+  const raw = String(d.courseId || d.course || '').trim();
+  // 只留安全字符，避免中文/标点把键搞乱
+  return raw ? raw.replace(/[^\w\u4e00-\u9fa5-]/g, '').slice(0, 32) : '';
+}
+
+function initNS() {
+  CKEY = courseKey();
+  NS = CKEY ? 'cp.' + CKEY + '.' : 'cp.';
+}
+
+/** 跟课程绑定的键（进度、笔记、文件映射、折叠、视角） */
+const K = (k) => NS + k;
+
 const LS = {
   get: (k, d = '') => { try { return localStorage.getItem(k) ?? d; } catch { return d; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
@@ -145,6 +168,7 @@ async function loadData() {
 
   S.data = raw;
   S.demo = demo;
+  initNS();          // 后面的键都要带课程标识
 
   el.courseName.textContent = raw.course || '课程库';
   updateCourseSub();
@@ -156,13 +180,13 @@ async function loadData() {
   }
 
   renderSidebar();
-  const last = +LS.get('cp.last', 0);
+  const last = +LS.get(K('last'), 0);
   select(Math.min(Math.max(0, last), raw.episodes.length - 1));
 }
 
 function updateCourseSub() {
   const n = S.data.episodes.length;
-  const done = S.data.episodes.filter((e, i) => +LS.get('cp.status.' + epId(e, i), 0) === 2).length;
+  const done = S.data.episodes.filter((e, i) => +LS.get(K('status.' + epId(e, i)), 0) === 2).length;
   el.courseSub.textContent = `${n} 集 · 已掌握 ${done}`;
 }
 
@@ -224,7 +248,7 @@ function renderSidebar() {
     }
 
     items.forEach(([e, i, id, title]) => {
-      const st = +LS.get('cp.status.' + id, 0);
+      const st = +LS.get(K('status.' + id), 0);
       const li = document.createElement('li');
       li.className = `st-${st}` + (i === S.ep ? ' active' : '') +
         (onlyOne ? '' : ' ep-item');
@@ -278,17 +302,57 @@ function probeDuration(url, timeout) {
 function matchEpisode(file, dur) {
   const name = (file.name || '').toLowerCase();
   const eps = S.data.episodes;
+  // 每次重新判，别把上一个文件的残留带过来
+  S._looseNum = -1;
+  S._contradicted = false;
 
-  // ⓪ 上次手动指定过的文件名，直接认
+  // ══════════ ⓪ 上次手动指定过的文件名，直接认 ══════════
   const raw = (file.name || '').trim();
   for (let i = 0; i < eps.length; i++) {
-    const saved = LS.get('cp.raw.' + epId(eps[i], i), '');
+    const saved = LS.get(K('raw.' + epId(eps[i], i)), '');
     if (saved && saved === raw) return i;
   }
 
-  // ① 时长匹配最可靠 —— data.json 里的时长是 ffprobe 精确值，
-  //    浏览器读到的差一般在 1 秒内。同一个课程不会有同样长的两集。
-  if (dur > 0) {
+  // ══════════ ① 文件名以「NN 标题」开头 ══════════
+  //
+  // 两门课都是 retitle.py 改出来的「NN 标题.mp4」，集号会撞。
+  // 微客的第 04 集和扫地僧的第 04 集集号一模一样，
+  // 光看数字就会把 A 课的视频塞进 B 课 —— 真的串过。
+  //
+  // 所以这里先按集号找到候选，再拿标题比对：
+  //   标题对得上  → 就是它
+  //   标题对不上  → 判为「这不是这门课的视频」，后面所有模糊规则都不许翻案
+  const clean = name.replace(/[（(]\s*\d+\s*[)）]/g, '');
+  const m = clean.match(/^\s*0*(\d{1,3})\s*[\s\u3000.·\-_、]+([\s\S]+)$/);
+  if (m) {
+    const num = parseInt(m[1], 10);
+    // 去掉扩展名。注意「03.mp4」这种，正则吃进去的 rest 就是 "mp4"，
+    // 不带点，所以扩展名要连点一起可选地去掉。
+    let rest = m[2].trim()
+      .replace(/[.．]?(mp4|mov|m4v|mkv|avi|flv|ts|wmv|webm)$/i, '')
+      .trim();
+    // 剩下的如果还是很像个扩展名（纯字母数字、很短），当作没标题
+    if (/^[a-z0-9]{1,5}$/i.test(rest)) rest = '';
+    const idx = eps.findIndex((e, i) => parseInt(epId(e, i), 10) === num);
+    if (idx >= 0) {
+      const title = String(eps[idx].title || '');
+      // rest 是空或者只剩下扩展名 → 没有标题可对，交给后面的规则
+      const hasTitle = rest.replace(/[^\w\u4e00-\u9fa5]/g, '').length >= 2;
+      if (!hasTitle) {
+        S._looseNum = idx;
+      } else {
+        const sim = titleSim(rest, title);
+        if (sim >= 0.34) return idx;          // 对得上，认
+        S._contradicted = true;               // 集号对但标题差太远 → 判为别的课
+      }
+    }
+  }
+
+  // ══════════ ② 时长匹配 ══════════
+  // data.json 里的时长是 ffprobe 精确值，浏览器读到的差一般在 1 秒内。
+  // 同一门课不会有同样长的两集。但别的课可能有，所以若前一步已经
+  // 判定「标题对不上」，就不给时长翻案的机会。
+  if (!S._contradicted && dur > 0) {
     let best = -1, bestDiff = 1e9;
     eps.forEach((e, i) => {
       if (!e.duration) return;
@@ -298,41 +362,50 @@ function matchEpisode(file, dur) {
     if (best >= 0 && bestDiff <= 3) return best;
   }
 
-  // ② 文件名里带集号：「第03集」「03-」「03_」
-  //    先把 (1) / （2）这类「下重了」的后缀去掉，否则「框架憋单2(1).mp4」
-  //    会被那个 1 骗成第 1 集。
-  const clean = name.replace(/[（(]\s*\d+\s*[)）]/g, '');
-  for (let i = 0; i < eps.length; i++) {
-    const n = parseInt(epId(eps[i], i), 10);
-    if (!n) continue;
-    if (new RegExp('(^|[^0-9])0*' + n + '([^0-9]|$)').test(clean)) return i;
+  // ══════════ ③ 文件名里带着完整标题 ══════════
+  if (!S._contradicted) {
+    for (let i = 0; i < eps.length; i++) {
+      const t = String(eps[i].title || '')
+        .replace(/^第\s*\d+\s*集\s*[·\-]?\s*/, '').trim().toLowerCase();
+      if (t.length >= 2 && name.includes(t)) return i;
+    }
   }
 
-  // ③ 文件名里带标题关键词
-  for (let i = 0; i < eps.length; i++) {
-    const t = String(eps[i].title || '').replace(/^第\s*\d+\s*集\s*[·\-]?\s*/, '').trim().toLowerCase();
-    if (t.length >= 2 && name.includes(t)) return i;
+  // ══════════ ④ 模糊比对 ══════════
+  // 有的文件叫「框架憋单 2(1).mov」或「框架憋单2-高清版.mov」，
+  // 上面几条都过不了，但明显是同一集。
+  if (!S._contradicted) {
+    const bag = bigrams(name);
+    if (bag.size) {
+      let best = -1, bestScore = 0;
+      eps.forEach((e, i) => {
+        const t = String(e.title || '').replace(/^第\s*\d+\s*集\s*[·\-]?\s*/, '');
+        const b = bigrams(t);
+        if (!b.size) return;
+        let same = 0;
+        for (const g of bag) if (b.has(g)) same++;
+        const score = same / Math.min(bag.size, b.size);
+        if (score > bestScore) { bestScore = score; best = i; }
+      });
+      // 门槛从 0.5 提到 0.62：两门课讲的都是千川投放，
+      // 术语高度重合，0.5 太松会把别的课判成同一集。
+      if (best >= 0 && bestScore >= 0.62) return best;
+    }
   }
 
-  // ④ 模糊比对：去掉空格标点后缀，再看像不像
-  //    有的文件叫「框架憋单 2(1).mov」或者「框架憋单2-高清版.mov」，
-  //    上面三条都过不了，但明显是同一集。
-  const a = bigrams(name);
-  if (a.size) {
-    let best = -1, bestScore = 0;
-    eps.forEach((e, i) => {
-      const t = String(e.title || '').replace(/^第\s*\d+\s*集\s*[·\-]?\s*/, '');
-      const b = bigrams(t);
-      if (!b.size) return;
-      let same = 0;
-      for (const g of a) if (b.has(g)) same++;
-      const score = same / Math.min(a.size, b.size);   // 重合率
-      if (score > bestScore) { bestScore = score; best = i; }
-    });
-    if (best >= 0 && bestScore >= 0.5) return best;
-  }
+  // ══════════ ⑤ 兜底：只有集号没有标题的文件 ══════════
+  if (S._looseNum >= 0 && !S._contradicted) return S._looseNum;
 
   return -1;
+}
+
+/** 两个标题有多像：两字一组的重合率，取较短那边的比例 */
+function titleSim(a, b) {
+  const x = bigrams(a), y = bigrams(b);
+  if (!x.size || !y.size) return 0;
+  let same = 0;
+  for (const g of x) if (y.has(g)) same++;
+  return same / Math.min(x.size, y.size);
 }
 
 // 去掉后缀和标点，切成两字一组，用来算「像不像」
@@ -464,7 +537,7 @@ async function ingestFiles(fileList, silent) {
         rel: it.file.webkitRelativePath || '',
       });
       // 记住「这个文件名 = 这一集」，下次导入同一个名字直接认
-      LS.set('cp.raw.' + epId(S.data.episodes[epIdx], epIdx),
+      LS.set(K('raw.' + epId(S.data.episodes[epIdx], epIdx)),
              it.file.name.trim());
       matched++;
       const pos = unmatched.indexOf(it.file.name);
@@ -674,7 +747,7 @@ async function scanDir(dir, depth = 0, out = []) {
 async function pickFolderFS() {
   try {
     const dir = await window.showDirectoryPicker({ mode: 'read', id: 'course-videos' });
-    await idbSet('dir', dir);
+    await idbSet('dir:' + CKEY, dir);
     const files = await scanDir(dir);
     if (!files.length) { showToast('这个文件夹里没找到视频'); return; }
     await ingestFiles(files);
@@ -686,7 +759,7 @@ async function pickFolderFS() {
 async function restoreFolderFS() {
   if (!FS_OK) return false;
   let dir;
-  try { dir = await idbGet('dir'); } catch { return false; }
+  try { dir = await idbGet('dir:' + CKEY); } catch { return false; }
   if (!dir || !dir.queryPermission) return false;
 
   try {
@@ -705,7 +778,7 @@ async function restoreFolderFS() {
 
 async function reGrantFolder() {
   try {
-    const dir = await idbGet('dir');
+    const dir = await idbGet('dir:' + CKEY);
     if (!dir) return;
     const perm = await dir.requestPermission({ mode: 'read' });
     if (perm !== 'granted') { showToast('没有授权，请重新选文件夹'); return; }
@@ -862,7 +935,7 @@ function select(i) {
   if (!e) return;
   S.ep = i;
   S.cueIdx = -1;
-  LS.set('cp.last', i);
+  LS.set(K('last'), i);
 
   const id = epId(e, i);
   if (window.CpTerm) window.CpTerm.setEpisode(id);
@@ -870,7 +943,7 @@ function select(i) {
   el.subsSearch.value = '';
   el.epFilter.value = '';
   renderSidebar();
-  setStatusBadge(+LS.get('cp.status.' + id, 0));
+  setStatusBadge(+LS.get(K('status.' + id), 0));
 
   loadVideo(e);
   syncDownloadBtn(e);
@@ -879,7 +952,7 @@ function select(i) {
   renderSubs();
   renderSummary();
   renderCards();
-  el.noteArea.value = LS.get('cp.note.' + id, '');
+  el.noteArea.value = LS.get(K('note.' + id), '');
 
   if (S.tab === 'map') renderMap(); else { S.map = null; el.mapBox.innerHTML = ''; }
   setTab(S.tab);
@@ -896,8 +969,8 @@ function setStatusBadge(v) {
 el.btnStatus.onclick = () => {
   const e = cur(); if (!e) return;
   const id = epId(e, S.ep);
-  const v = (+LS.get('cp.status.' + id, 0) + 1) % 3;
-  LS.set('cp.status.' + id, v);
+  const v = (+LS.get(K('status.' + id), 0) + 1) % 3;
+  LS.set(K('status.' + id), v);
   setStatusBadge(v);
   renderSidebar();
   updateCourseSub();
@@ -910,12 +983,12 @@ function applyFold(on) {
   if (!app) return;
   app.classList.toggle('vid-fold', !!on);
   if (el.btnFold) el.btnFold.textContent = on ? '🎬' : '📻';
-  LS.set('cp.fold', on ? '1' : '0');
+  LS.set(K('fold'), on ? '1' : '0');
 }
 
 function initFold() {
   if (!el.btnFold) return;
-  applyFold(LS.get('cp.fold', '0') === '1');
+  applyFold(LS.get(K('fold'), '0') === '1');
   el.btnFold.onclick = () => {
     const on = !document.getElementById('app').classList.contains('vid-fold');
     applyFold(on);
@@ -1095,7 +1168,7 @@ function renderSummary() {
     ['operator', '运营视角', '管流量和数据'],
     ['host', '主播视角', '管节奏和话术'],
   ].filter(([k]) => views[k]);
-  const wantPov = S.pov || LS.get('cp.pov', 'operator');
+  const wantPov = S.pov || LS.get(K('pov'), 'operator');
   let v = views[wantPov] ? wantPov : (POV[0] ? POV[0][0] : '');
   const povData = views[v] || ai;
 
@@ -1168,7 +1241,7 @@ function renderSummary() {
   box.querySelectorAll('.pov').forEach(b => {
     b.onclick = () => {
       S.pov = b.dataset.pov;
-      LS.set('cp.pov', S.pov);
+      LS.set(K('pov'), S.pov);
       renderSummary();
     };
   });
@@ -1314,7 +1387,7 @@ function renderCards() {
 /* ---------------- 笔记 ---------------- */
 el.noteArea.oninput = () => {
   const e = cur(); if (!e) return;
-  LS.set('cp.note.' + epId(e, S.ep), el.noteArea.value);
+  LS.set(K('note.' + epId(e, S.ep)), el.noteArea.value);
 };
 
 el.btnNoteDownload.onclick = () => {
@@ -1322,7 +1395,7 @@ el.btnNoteDownload.onclick = () => {
   const id = epId(e, S.ep);
   const md = `# ${e.title || '第' + id + '集'}\n\n`
     + `- 课程：${S.data.course || ''}\n- 集数：${id}\n`
-    + `- 状态：${ST_NAME[+LS.get('cp.status.' + id, 0)] || '初学'}\n\n`
+    + `- 状态：${ST_NAME[+LS.get(K('status.' + id), 0)] || '初学'}\n\n`
     + (e.ai?.oneLine ? `## 一句话总结\n\n${e.ai.oneLine}\n\n` : '')
     + `## 我的笔记\n\n${el.noteArea.value || ''}\n`;
 
