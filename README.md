@@ -140,6 +140,54 @@ python feishu_push.py
 
 ---
 
+## 转码参数错了怎么办
+
+源文件转完就删了，万一参数选错（比如 720p 字幕看不清想要 1080p），
+得有办法查和补。
+
+**三样东西留底：**
+
+```
+data.json 每集里的 transcode 字段
+    这一集用的什么参数（高度、crf、编码器）、源文件叫什么、多大
+
+_源文件清单.json
+    删过哪些源文件、原来在哪个目录、什么时候删的
+    → 照着这个名单去网盘重下
+
+show_transcode.py
+    把它们列出来
+```
+
+```powershell
+python show_transcode.py              # 全部参数
+python show_transcode.py --mismatch   # 只看跟大多数不一样的
+python show_transcode.py --sources    # 看删掉的源文件清单
+```
+
+**参数变了会提醒**：同一批跑的时候，如果这次的参数跟上一批不同，
+开跑前会说出来：
+
+```
+! ⚠ 参数跟上一批不一样：
+       上一批  720p  crf 26  nvenc
+       这一批  1080p  crf 23  nvenc
+       如果只是想统一，忽略这句就行
+```
+
+这样不会稀里糊涂混进两种参数，以后整理时才发现。
+
+**真后悔了怎么办：**
+
+```powershell
+python show_transcode.py --mismatch    # 看哪几集参数不对
+python show_transcode.py --sources     # 看要重下哪些源文件
+# 从网盘重下 → 用对的参数重跑
+```
+
+或者第一次跑新课程时直接加 `--keep-video`，源文件全留着，
+看过效果满意再手动删。
+
 ## 磁盘：边转边删
 
 转完一集就把它的源文件删掉，不等全部跑完。

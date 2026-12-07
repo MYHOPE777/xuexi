@@ -216,6 +216,49 @@ def free_gb(path):
 
 # ══════════════════════ 每一步 ══════════════════════
 
+SOURCE_LOG = os.path.join(HERE, "_源文件清单.json")
+
+
+def _note_source(path, size):
+    """删源文件之前记一笔，以后要重下能照着找。"""
+    try:
+        d = load_json(SOURCE_LOG, {"files": []})
+        d.setdefault("files", []).append({
+            "name": os.path.basename(path),
+            "dir": os.path.dirname(path),
+            "MB": round(size / 1048576),
+            "at": time.strftime("%Y-%m-%d %H:%M"),
+        })
+        tmp = SOURCE_LOG + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, SOURCE_LOG)
+    except Exception:
+        pass
+
+
+RECORD = "上面这批用什么参数转的"
+
+
+def check_params(data_path, height, crf, enc):
+    """跟上一批的参数比一比。不一样就提醒，跑之前能反悔。"""
+    d = load_json(data_path, {})
+    eps = [e for e in (d.get("episodes") or []) if e.get("transcode")]
+    if not eps:
+        return
+    last = eps[-1]["transcode"]
+    same = (last.get("height") == height
+            and last.get("crf") == crf
+            and last.get("enc") == enc)
+    if same:
+        say(f"参数跟上一批一致（{height}p crf {crf} {enc}）")
+        return
+    say(f"⚠ 参数跟上一批不一样：", "!")
+    say(f"    上一批  {last.get('height')}p  crf {last.get('crf')}  {last.get('enc')}", "  ")
+    say(f"    这一批  {height}p  crf {crf}  {enc}", "  ")
+    say(f"    如果只是想统一，忽略这句就行", "  ")
+
+
 def drop_source(path, size, args, tag="✓"):
     """转码成功后立刻删源文件，把空间腾出来。
 
@@ -225,6 +268,9 @@ def drop_source(path, size, args, tag="✓"):
         return 0
     try:
         if os.path.exists(path):
+            # 删之前把「文件名 + 大小 + 当时在哪」记一笔，
+            # 以后参数不对要重下，照着清单从网盘找回来就行。
+            _note_source(path, size)
             os.remove(path)
             return size
     except Exception as e:
@@ -610,6 +656,8 @@ def main():
             f"新的从第 {id_base + 1} 集开始编号", "▸")
 
     course_name = os.path.basename(os.path.abspath(args.src))
+    check_params(args.data, args.height, args.crf, enc)
+
     stats = {"ok": 0, "fail": 0, "skip": 0}
     t_all = time.time()
 
@@ -744,6 +792,17 @@ def main():
                             else os.path.basename(os.path.abspath(args.src))),
                 "video": rel_src,
                 "duration": round(info.get("duration", 0), 1),
+                # 记下这集是怎么转出来的。万一参数选错了，
+                # 至少知道要重下哪个源文件、当时用的什么参数。
+                "transcode": {
+                    "height": args.height,
+                    "crf": args.crf,
+                    "enc": enc,
+                    "at": time.strftime("%Y-%m-%d %H:%M"),
+                    "source": f["name"],
+                    "sourceRel": rel_src,
+                    "sourceMB": round(f["size"] / 1048576),
+                },
                 # relpath 跨盘符会抛 ValueError（C: 和 E: 不算同一个盘）
                 "videoWeb": dst.replace("\\", "/"),
                 "cues": cues,
