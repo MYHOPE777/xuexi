@@ -963,3 +963,12 @@ body.mat-open{ overflow: hidden; }
   #app.audio-course .video-bar #rate{ flex: 0 0 auto; font-size: 12px; }
   #app.audio-course .fold-time{ min-width: 34px; font-size: 11px; }
 }
+/* 课件「加载更多」 */
+.mats-more{
+  display: block; width: 100%; margin: 6px 0 20px; padding: 11px;
+  border-radius: 10px; cursor: pointer; font-size: 13px;
+  color: #8ab4ff; background: #111823;
+  border: 1px dashed #2b3a52;
+}
+.mats-more:hover{ background: #161f2e; border-color: #3b4d6b; }
+

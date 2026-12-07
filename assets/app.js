@@ -1088,6 +1088,11 @@ function renderSubs() {
   if (q && !list.children.length) {
     list.innerHTML = `<div class="empty">没找到 “${esc(q)}”</div>`;
   }
+  // 缓存节点引用。扫地僧那门一集 5700 句，字幕区九千多个节点，
+  // 原来每次 timeupdate 都在里面 querySelector 三次 + 一次强制布局，
+  // 一秒好几遍 —— 鼠标发卡就是这么来的。
+  S.cueNodes = q ? [] : Array.from(list.children);
+  S.curNode = null;
   if (S.cueIdx >= 0) scrollToCue(S.cueIdx, true);
 }
 
@@ -1109,7 +1114,8 @@ function indexAt(t) {
 
 function scrollToCue(idx, force = false) {
   if (!force && !el.follow.checked) return;
-  const node = el.subsList.querySelector(`li[data-i="${idx}"]`);
+  const node = (S.cueNodes && S.cueNodes[idx]) ||
+    el.subsList.querySelector(`li[data-i="${idx}"]`);
   if (!node) return;
   const box = el.subsList;
   const nb = node.offsetTop, nh = node.offsetHeight;
@@ -1126,12 +1132,16 @@ function onTime() {
   const idx = indexAt(el.video.currentTime);
   if (idx === S.cueIdx) return;
 
-  const prev = el.subsList.querySelector('li.cur');
-  if (prev) prev.classList.remove('cur');
+  // 用缓存的节点，不再每次去 DOM 里翻
+  if (S.curNode) S.curNode.classList.remove('cur');
   S.cueIdx = idx;
   if (idx >= 0) {
-    const node = el.subsList.querySelector(`li[data-i="${idx}"]`);
-    if (node) { node.classList.add('cur'); scrollToCue(idx); }
+    const node = S.cueNodes && S.cueNodes[idx];
+    if (node) {
+      node.classList.add('cur');
+      S.curNode = node;
+      scrollToCue(idx);
+    }
   }
 }
 
@@ -1189,6 +1199,7 @@ function setTab(name) {
   if (name === 'map') renderMap();
   if (name === 'cards') renderCards();
   if (name === 'mats') renderMats();
+  else unloadMats();
 }
 
 el.tabs.onclick = ev => {
@@ -1498,9 +1509,68 @@ async function loadMats() {
   return MATS;
 }
 
+// 一次渲染多少张。659 张全画出来会解码 240 张图 ≈ 154 MB 内存，
+// 而且切到别的页签也不释放 —— 就是「鼠标发卡」的来源。
+// 所以分批渲染，切走时整块清掉。
+const MAT_PAGE = 96;
+let MAT_SHOWN = 0;
+
+function bindMatCells(box) {
+  box.querySelectorAll('.mat-cell').forEach(b => {
+    b.onclick = () => openMat(MAT_FLAT.findIndex(x => x.id === b.dataset.id));
+  });
+}
+
+function matsChunk(box, d, upto) {
+  // 把 MAT_FLAT 里第 MAT_SHOWN 到 upto 张按分组追加进去
+  let h = '';
+  const groups = (d.groups || []);
+  for (const g of groups) {
+    const all = MAT_FLAT.filter(x => x.group === g.id);
+    const want = all.slice(0, upto).filter(it =>
+      MAT_FLAT.indexOf(it) >= MAT_SHOWN);
+    if (!want.length) continue;
+    let grid = box.querySelector(`.mats-grid[data-g="${g.id}"]`);
+    if (!grid) {
+      const sec = document.createElement('div');
+      sec.className = 'mats-group';
+      sec.innerHTML = `<div class="mats-title">${esc(g.name)}
+        <span>${all.length}</span></div>
+        <div class="mats-grid" data-g="${g.id}"></div>`;
+      box.appendChild(sec);
+      grid = sec.querySelector('.mats-grid');
+    }
+    for (const it of want) {
+      h += `<button class="mat-cell" data-id="${it.id}">
+        <img loading="lazy" src="materials/${it.thumb}" alt="">
+        ${it.page ? `<i>P${it.page}</i>` : ''}
+      </button>`;
+    }
+    grid.insertAdjacentHTML('beforeend', h);
+    h = '';
+  }
+  MAT_SHOWN = Math.min(upto, MAT_FLAT.length);
+  bindMatCells(box);
+  updateMatMore(box, d);
+}
+
+function updateMatMore(box, d) {
+  let more = box.querySelector('.mats-more');
+  const rest = MAT_FLAT.length - MAT_SHOWN;
+  if (rest <= 0) { if (more) more.remove(); return; }
+  if (!more) {
+    more = document.createElement('button');
+    more.className = 'mats-more';
+    more.onclick = () => matsChunk(box, d, MAT_SHOWN + MAT_PAGE);
+    box.appendChild(more);
+  }
+  more.textContent = `还有 ${rest} 张，点这里继续（已显示 ${MAT_SHOWN}/${MAT_FLAT.length}）`;
+}
+
 async function renderMats() {
   if (!el.tabMats) return;
   const box = el.tabMats;
+  if (box.dataset.rendered === '1') return;   // 已经画过，别重复
   box.innerHTML = '<div class="empty">正在加载课件…</div>';
   const d = await loadMats();
 
@@ -1511,28 +1581,20 @@ async function renderMats() {
     return;
   }
 
-  const total = MAT_FLAT.length;
-  let h = `<div class="mats-head">共 ${total} 张 ·
+  box.innerHTML = `<div class="mats-head">共 ${MAT_FLAT.length} 张 ·
     <span style="color:var(--dim)">点开可放大，左右方向键翻页</span></div>`;
+  MAT_SHOWN = 0;
+  matsChunk(box, d, MAT_PAGE);
+  box.dataset.rendered = '1';
+}
 
-  for (const g of d.groups || []) {
-    const items = MAT_FLAT.filter(x => x.group === g.id);
-    if (!items.length) continue;
-    h += `<div class="mats-group"><div class="mats-title">${esc(g.name)}
-      <span>${items.length}</span></div><div class="mats-grid">`;
-    for (const it of items) {
-      h += `<button class="mat-cell" data-id="${it.id}">
-        <img loading="lazy" src="materials/${it.thumb}" alt="">
-        ${it.page ? `<i>P${it.page}</i>` : ''}
-      </button>`;
-    }
-    h += '</div></div>';
-  }
-  box.innerHTML = h;
-
-  box.querySelectorAll('.mat-cell').forEach(b => {
-    b.onclick = () => openMat(MAT_FLAT.findIndex(x => x.id === b.dataset.id));
-  });
+/** 离开课件页签时把图清掉 —— 浏览器才会释放那些解码后的图片内存 */
+function unloadMats() {
+  if (!el.tabMats) return;
+  if (el.tabMats.dataset.rendered !== '1') return;
+  el.tabMats.innerHTML = '';
+  delete el.tabMats.dataset.rendered;
+  MAT_SHOWN = 0;
 }
 
 function openMat(i) {
