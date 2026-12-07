@@ -88,3 +88,8 @@ courses/*/materials/
 # NAS 部署时本机的真实路径，别提交
 deploy/nas/.env
 deploy/nas/tailscale/
+
+# 浏览器验收临时目录、部署日志、提交说明草稿
+_bcheck_*/
+_deploy.log
+_commit_msg.txt

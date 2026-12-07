@@ -43,6 +43,13 @@ for _s in (sys.stdout, sys.stderr):
 COURSES = os.path.join(HERE, "courses")
 DIST = os.path.join(HERE, "dist")
 
+# 把 keys.env 读进环境变量 —— 这样 --password env:SITE_PASSWORD 不依赖外面 shell 先设好
+try:
+    import envfile
+    envfile.load()
+except Exception:
+    pass
+
 
 def say(msg, tag="·"):
     print(f"  {tag} {msg}", flush=True)
@@ -289,7 +296,7 @@ def link_media_files(cid, out_dir, copy=False):
     return linked + copied
 
 
-def build_one(c, root=None, media=None):
+def build_one(c, root=None, media=None, password=""):
     """打一门课到 <root>/<id>/"""
     root = root or DIST
     out = os.path.join(root, c["id"])
@@ -300,6 +307,8 @@ def build_one(c, root=None, media=None):
            "--out", out]
     if media:
         cmd += ["--media", media]
+    if password:
+        cmd += ["--password", password]
     r = subprocess.run(cmd, cwd=HERE)
     if r.returncode == 0:
         n = copy_materials(c["id"], root)
@@ -320,7 +329,15 @@ def main():
     ap.add_argument("--media-url", default="",
                     help="视频/音频放云上时填站点地址，例如 https://xuexi.bzfeicui.com"
                          " —— 会把每集地址改成 <这个>/media/<课程>/文件名")
+    ap.add_argument("--password", default="",
+                    help="把课程数据整块加密（写 data.enc，不再生成明文 data.json）。"
+                         "填密码，或者写 env:变量名 从 keys.env 取")
     args = ap.parse_args()
+
+    pw = args.password
+    if pw.startswith("env:"):
+        import os
+        pw = os.environ.get(pw[4:], "")
 
     courses = scan()
     if not courses:
@@ -353,7 +370,7 @@ def main():
     for c in todo:
         ensure_glossary(c["id"])
         prefix = f"{base}/media/{c['id']}" if base else None
-        if not build_one(c, media=prefix):
+        if not build_one(c, media=prefix, password=pw):
             ok = False
 
     # 根目录只放选择页和报表。以前单课程时代留下的
@@ -389,7 +406,7 @@ def main():
         root = args.nas if os.path.isabs(args.nas) else os.path.join(HERE, args.nas)
         os.makedirs(root, exist_ok=True)
         for c in todo:
-            if not build_one(c, root=root, media="media"):
+            if not build_one(c, root=root, media="media", password=pw):
                 ok = False
                 continue
             got = link_media_files(c["id"], os.path.join(root, c["id"]),

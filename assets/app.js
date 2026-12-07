@@ -880,8 +880,13 @@ async function reGrantFolder() {
    桶里 media/ 下的视频音频设成了「私有读」：直接拼地址会被 403 挡住。
    这里向云函数要一份带签名的地址（有效期 6 小时），存在内存里重复用。
    没配云函数、或者签名失败 → 退回原地址（会 403，但页面不会崩）。 */
-// 注入的网址在页面最末尾，app.js 先执行 —— 不能在这里取值，用的时候现读
-const signBase = () => window.__STUDY_LOG_URL__ || '';
+// 注入的网址在页面最末尾，app.js 先执行 —— 不能在这里取值，用的时候现读。
+// 只认 http(s) 开头：万一注入的是别的垃圾（曾经误写成一段 JSON），
+// 就当没配，别让签名请求打到奇怪的地址上。
+const signBase = () => {
+  const v = window.__STUDY_LOG_URL__ || '';
+  return /^https?:\/\//i.test(v) ? v : '';
+};
 const SIGN_CACHE = new Map();      // key → {url, exp}
 
 /** 从 https://域名/media/weike/01%20xx.mp4 里取出 media/weike/01 xx.mp4 */

@@ -270,14 +270,36 @@ def main():
         say("需要你在控制台点一下：「函数 URL」→ 勾「启用公网访问」→ 保存", "▸")
 
     # ── ⑤ 拿网址 ──
+    # 坑：ListTriggers 拿到的 TriggerDesc 是一整段 JSON 字符串，
+    # 里面才藏着真正的域名。以前直接把这段 JSON 写进了 keys.env，
+    # 结果网页里的上报网址变成一坨 JSON，签名和学习上报全失效。
+    def pick_url(raw):
+        s = str(raw or "").strip()
+        if not s:
+            return ""
+        if s.startswith("{"):
+            try:
+                j = json.loads(s)
+            except Exception:
+                j = {}
+            for nk in ("netConfig", "NetConfig"):
+                nc = j.get(nk) or {}
+                for uk in ("extranetUrl", "ExtranetUrl",
+                           "extranetHTTPUrl", "ExtranetHTTPUrl"):
+                    if nc.get(uk):
+                        return nc[uk]
+        import re as _re
+        m = _re.search(r"https?://[A-Za-z0-9._-]+", s)
+        return m.group(0) if m else ""
+
     url = None
     try:
         from tencentcloud.scf.v20180416 import models as M
         c2 = get_function(cli, Exc)
         fu = c2.get("FunctionUrl") if isinstance(c2.get("FunctionUrl"), dict) else {}
         nc = fu.get("NetConfig") or {}
-        url = (nc.get("ExtranetUrl") or nc.get("ExtranetHTTPUrl")
-               or fu.get("Url") or "")
+        url = pick_url(nc.get("ExtranetUrl") or nc.get("ExtranetHTTPUrl")
+                       or fu.get("Url") or "")
     except Exception:
         pass
     if not url:
@@ -290,16 +312,17 @@ def main():
                     req.FunctionName = FUNC_NAME
                     j = json.loads(cli.GetFunctionUrl(req).to_json_string())
                     nc2 = j.get("NetConfig") or {}
-                    url = (nc2.get("ExtranetUrl") or nc2.get("ExtranetHTTPUrl")
-                           or j.get("Url") or "")
+                    url = pick_url(nc2.get("ExtranetUrl") or nc2.get("ExtranetHTTPUrl")
+                                   or j.get("Url") or "")
                 else:
                     req = M.ListTriggersRequest()
                     req.FunctionName = FUNC_NAME
                     j = json.loads(cli.ListTriggers(req).to_json_string())
                     for t in j.get("Triggers") or []:
                         cand = t.get("TriggerDesc") or t.get("CustomArgument") or ""
-                        if "http" in str(cand):
-                            url = cand
+                        got = pick_url(cand)
+                        if got:
+                            url = got
                             break
                 if url:
                     break

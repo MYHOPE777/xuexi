@@ -30,6 +30,32 @@ for _s in (sys.stdout, sys.stderr):
 from cos_deploy import load_config, say   # noqa: E402
 
 
+def _domains(conf):
+    """SDK 返回的 DomainList 是 {"Domain": [...]}，写的时候是列表 —— 两种都认。"""
+    d = conf.get("DomainList") or []
+    if isinstance(d, dict):
+        d = d.get("Domain") or []
+    if isinstance(d, str):
+        d = [d]
+    return d
+
+
+def _show(client, bucket):
+    try:
+        r = client.get_bucket_referer(Bucket=bucket)
+    except Exception as e:
+        sys.exit(f"  读取失败：{str(e)[:200]}")
+    c = r if isinstance(r, dict) else {}
+    if "RefererConfiguration" in c:
+        c = c["RefererConfiguration"]
+    say(f"状态        {c.get('Status', '?')}", "·")
+    say(f"名单类型    {c.get('RefererType', '?')}", "·")
+    say(f"域名        {_domains(c) or '（空）'}", "·")
+    say(f"空 Referer  {c.get('EmptyReferConfiguration', '?')}", "·")
+    say(f"校验签名    {c.get('VerifySignatureURL', '?')}", "·")
+    return c
+
+
 def main():
     ap = argparse.ArgumentParser(description="Referer 防盗链")
     ap.add_argument("--domains", nargs="*", default=[],
@@ -50,15 +76,7 @@ def main():
         SecretKey=cfg["secret_key"], Scheme="https"))
 
     if args.show or (not args.domains and not args.off):
-        try:
-            r = client.get_bucket_referer(Bucket=bucket)
-        except Exception as e:
-            sys.exit(f"  读取失败：{str(e)[:200]}")
-        c = (r or {}).get("RefererConfiguration") or {}
-        say(f"状态      {c.get('Status', '?')}", "·")
-        say(f"名单类型  {c.get('RefererType', '?')}", "·")
-        say(f"域名      {c.get('DomainList') or '（空）'}", "·")
-        say(f"空 Referer {c.get('EmptyReferConfiguration', '?')}", "·")
+        _show(client, bucket)
         return 0
 
     if args.off:
@@ -76,10 +94,7 @@ def main():
         sys.exit(f"  设置失败：{str(e)[:200]}")
 
     say("已保存", "✓")
-    r = client.get_bucket_referer(Bucket=bucket)
-    c = (r or {}).get("RefererConfiguration") or {}
-    say(f"状态 {c.get('Status')}　域名 {c.get('DomainList')}　"
-        f"空 Referer {c.get('EmptyReferConfiguration')}", "★")
+    _show(client, bucket)
     print()
     return 0
 

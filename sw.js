@@ -6,14 +6,15 @@
    视频永远走网络，不缓存（太大）。
    ═══════════════════════════════════════════════ */
 
-const CACHE = 'course-shell-v4';   // 换版本号 = 旧缓存自动清掉
+const CACHE = 'course-shell-v5';   // 换版本号 = 旧缓存自动清掉
 
 const SHELL = [
   './',
   './index.html',
   './review.html',
   './manifest.webmanifest',
-  './data.json',
+  // 课程数据不再预缓存：加密模式下是 data.enc（没有密码解不开，
+  // 存下来没意义），明文模式下它也会被后面的网络优先策略接管。
   './assets/lock.js',
   './assets/app.js',
   './assets/review.js',
