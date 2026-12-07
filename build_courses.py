@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""把多门课一起打成网站。
+
+为什么要有这个：
+    一门课一份 data.json，各自放在 courses/<课程id>/ 下。
+    以前只有一份 data.json，导新课就把老课覆盖了 —— 就是这么混的。
+
+产出：
+
+    dist/
+      index.html        ← 课程选择页
+      report.html       ← 学情报表（跨课程）
+      weike/            ← 微客千川，完整一个站点
+        index.html data.json assets/ ...
+      sds/              ← 千川扫地僧，完整一个站点
+        index.html data.json assets/ ...
+
+用法：
+    python build_courses.py            # 全部重新打
+    python build_courses.py weike      # 只打一门
+    python build_courses.py --list     # 看有哪些课
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+COURSES = os.path.join(HERE, "courses")
+DIST = os.path.join(HERE, "dist")
+
+
+def say(msg, tag="·"):
+    print(f"  {tag} {msg}", flush=True)
+
+
+def scan():
+    """扫 courses/ 下所有课程，读它们的 data.json 拿基本信息。"""
+    if not os.path.isdir(COURSES):
+        return []
+    out = []
+    for cid in sorted(os.listdir(COURSES)):
+        d = os.path.join(COURSES, cid)
+        dp = os.path.join(d, "data.json")
+        if not os.path.isfile(dp):
+            continue
+        try:
+            with io.open(dp, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            say(f"{cid}/data.json 读不了：{e}", "!")
+            continue
+        eps = data.get("episodes") or []
+        meta = {}
+        mp = os.path.join(d, "course.json")
+        if os.path.exists(mp):
+            try:
+                with io.open(mp, encoding="utf-8") as f:
+                    meta = json.load(f)
+            except Exception:
+                pass
+        # 章节列表，选择页上显示
+        chapters, seen = [], set()
+        for e in eps:
+            c = str(e.get("chapter") or "")
+            if c and c not in seen:
+                seen.add(c)
+                chapters.append(c)
+        out.append({
+            "id": cid,
+            "name": meta.get("name") or data.get("course") or cid,
+            "teacher": meta.get("teacher") or "",
+            "desc": meta.get("desc") or "",
+            "count": len(eps),
+            "chapters": chapters,
+        })
+    return out
+
+
+def ensure_glossary(cid):
+    """每门课都放一份术语表。没有就从公共的复制。"""
+    d = os.path.join(COURSES, cid)
+    own = os.path.join(d, "glossary.json")
+    if os.path.exists(own):
+        return
+    pub = os.path.join(HERE, "glossary.json")
+    if os.path.exists(pub):
+        shutil.copy2(pub, own)
+
+
+CHOOSER = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>璇玑学习</title>
+<meta name="theme-color" content="#0b0f16">
+<style>
+:root{--bg:#0b0f16;--bg2:#111823;--bg3:#161f2e;--line:#1f2a3a;
+  --fg:#e6edf3;--dim:#8b98ab;--blue:#8ab4ff;--amber:#ffc45c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;padding:0 0 48px}
+.wrap{max-width:820px;margin:0 auto;padding:0 18px}
+header{padding:44px 0 26px}
+h1{margin:0 0 8px;font-size:25px;font-weight:680;letter-spacing:-.3px}
+.sub{font-size:13px;color:var(--dim)}
+a.card{display:block;text-decoration:none;color:inherit;
+  background:var(--bg2);border:1px solid var(--line);border-radius:14px;
+  padding:20px 22px;margin-bottom:13px;transition:.16s;
+  position:relative;overflow:hidden}
+a.card:hover{border-color:#33415c;background:var(--bg3);transform:translateY(-1px)}
+a.card:active{transform:translateY(0)}
+.card .top{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.card .name{font-size:17px;font-weight:650}
+.card .who{font-size:12px;color:var(--amber);
+  background:#2e2616;border-radius:20px;padding:2px 9px}
+.card .cnt{margin-left:auto;font-size:12px;color:var(--dim);
+  font-variant-numeric:tabular-nums}
+.card .desc{font-size:12.5px;color:var(--dim);margin-top:8px;line-height:1.7}
+.card .ch{margin-top:11px;display:flex;flex-wrap:wrap;gap:6px}
+.card .ch span{font-size:11px;color:#96a3b8;background:var(--bg3);
+  border-radius:5px;padding:2px 8px}
+footer{margin-top:34px;padding-top:18px;border-top:1px solid var(--line);
+  font-size:12px;color:var(--dim);display:flex;gap:18px;flex-wrap:wrap}
+footer a{color:var(--blue);text-decoration:none}
+footer a:hover{text-decoration:underline}
+@media(max-width:520px){
+  header{padding:30px 0 20px}
+  h1{font-size:21px}
+  a.card{padding:16px 17px}
+  .card .cnt{margin-left:0;width:100%}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>璇玑学习</h1>
+    <div class="sub">__TOTAL__ · 选一门进去</div>
+  </header>
+  <div id="list">__CARDS__</div>
+  <footer>
+    <a href="report.html">学情报表</a>
+    <span style="color:#4a5568">复习卡片在各门课里，进去就有</span>
+  </footer>
+</div>
+</body>
+</html>
+"""
+
+CARD = """  <a class="card" href="__ID__/">
+    <div class="top">
+      <span class="name">__NAME__</span>
+      __WHO__
+      <span class="cnt">__COUNT__ 集</span>
+    </div>
+    __DESC__
+    __CH__
+  </a>"""
+
+
+def write_chooser(courses):
+    """根目录放一个选择页。"""
+    cards, total = [], 0
+    for c in courses:
+        total += c["count"]
+        who = (f'<span class="who">{c["teacher"]}</span>'
+               if c["teacher"] else "")
+        desc = (f'<div class="desc">{c["desc"]}</div>'
+                if c["desc"] else "")
+        chs = c["chapters"][:6]
+        ch = ('<div class="ch">'
+              + "".join(f"<span>{x[:16]}</span>" for x in chs)
+              + ('<span>…</span>' if len(c["chapters"]) > 6 else "")
+              + "</div>") if chs and len(c["chapters"]) > 1 else ""
+        cards.append(
+            CARD.replace("__ID__", c["id"])
+                .replace("__NAME__", c["name"])
+                .replace("__WHO__", who)
+                .replace("__COUNT__", str(c["count"]))
+                .replace("__DESC__", desc)
+                .replace("__CH__", ch))
+
+    html = (CHOOSER
+            .replace("__TOTAL__", f"{len(courses)} 门课，共 {total} 集")
+            .replace("__CARDS__", "\n".join(cards)))
+    p = os.path.join(DIST, "index.html")
+    with io.open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(html)
+    shutil.copy2(p, os.path.join(DIST, "index"))
+    return p
+
+
+def build_one(c, keep_report=True):
+    """打一门课到 dist/<id>/"""
+    out = os.path.join(DIST, c["id"])
+    say(f"打包 {c['name']}（{c['count']} 集）→ dist/{c['id']}/", "▸")
+    cmd = [sys.executable, "-u", os.path.join(HERE, "package.py"),
+           "--data", os.path.join("courses", c["id"], "data.json"),
+           "--out", out]
+    r = subprocess.run(cmd, cwd=HERE)
+    return r.returncode == 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description="打包多门课程")
+    ap.add_argument("only", nargs="*", help="只打这几门（默认全部）")
+    ap.add_argument("--list", action="store_true", help="列出有哪些课")
+    args = ap.parse_args()
+
+    courses = scan()
+    if not courses:
+        sys.exit("  courses/ 下没有课程。先建 courses/<id>/data.json")
+
+    if args.list:
+        print()
+        for c in courses:
+            print(f"  {c['id']:<10} {c['name']:<26} {c['count']:>3} 集  "
+                  f"{len(c['chapters'])} 个章节")
+        print()
+        return 0
+
+    todo = [c for c in courses if not args.only or c["id"] in args.only]
+    if not todo:
+        sys.exit(f"  没有匹配的课程：{args.only}")
+
+    print()
+    print("  " + "═" * 60)
+    print("  多课程打包")
+    print("  " + "═" * 60)
+    for c in courses:
+        say(f"{c['id']:<10} {c['name']}  {c['count']} 集")
+    print()
+
+    os.makedirs(DIST, exist_ok=True)
+    # 只打指定的课时，别把别的课的目录删了
+    ok = True
+    for c in todo:
+        ensure_glossary(c["id"])
+        if not build_one(c):
+            ok = False
+
+    # 根目录只放选择页和报表。以前单课程时代留下的
+    # data.json / review.html / assets/ 会是旧的，清掉免得混淆。
+    for junk in ("data.json", "review.html", "sw.js",
+                 "manifest.webmanifest", "gate.json", "glossary.json",
+                 "README.txt", "data.enc", "data.demo.json"):
+        fp = os.path.join(DIST, junk)
+        if os.path.exists(fp):
+            os.remove(fp)
+            say(f"清掉根目录旧的 {junk}", "−")
+    ad = os.path.join(DIST, "assets")
+    if os.path.isdir(ad):
+        shutil.rmtree(ad)
+        say("清掉根目录旧的 assets/", "−")
+
+    p = write_chooser(courses)
+    say(f"课程选择页 dist/index.html（{os.path.getsize(p)/1024:.1f} KB）", "✓")
+
+    print()
+    say("各门课地址：", "▸")
+    for c in courses:
+        print(f"    https://xuexi.bzfeicui.com/{c['id']}/")
+    print(f"    https://xuexi.bzfeicui.com/          ← 选择页")
+    print()
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

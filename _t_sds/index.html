@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
+<title>课程学习播放器</title>
+
+<meta name="theme-color" content="#0e1116">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="课程">
+<meta name="format-detection" content="telephone=no">
+<link rel="apple-touch-icon" href="assets/icon-180.png">
+<link rel="icon" href="assets/icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<div id="banner" hidden></div>
+<div id="drawerMask" hidden></div>
+
+<div id="app">
+
+  <!-- ============ 左：课程目录 ============ -->
+  <aside id="sidebar">
+    <div class="side-head">
+      <div class="brand-row">
+        <div>
+          <div class="brand-title" id="courseName">课程库</div>
+          <div class="brand-sub" id="courseSub">加载中…</div>
+        </div>
+        <button id="btnCloseDrawer" class="only-narrow" title="收起">✕</button>
+      </div>
+      <input id="epFilter" placeholder="搜索集数 / 标题…" autocomplete="off">
+    </div>
+    <ul id="epList"></ul>
+    <div class="side-foot">
+      <button id="btnCsv" title="把所有问答卡片导出成 Anki 能导入的 CSV">导出全部卡片 → Anki</button>
+      <button id="btnRestore" title="重新授权上次选过的视频文件夹" hidden>📂 恢复本地视频</button>
+      <button id="btnStudyLog" title="导出你查过哪些术语，交给助教做统计">📊 导出学习记录</button>
+      <button id="btnReload" title="改完 data.json 后点这里">重新加载数据</button>
+    </div>
+  </aside>
+
+  <!-- ============ 中：播放器 ============ -->
+  <section id="stage">
+    <div class="video-wrap">
+      <video id="video" controls preload="metadata" playsinline webkit-playsinline></video>
+      <div id="noVideo" class="no-video" hidden>
+        <div class="nv-icon">▶</div>
+        <p id="nvTitle">这一集还没有可播放的视频</p>
+        <p class="nv-hint" id="nvHint">跑一次 <code>python build.py</code> 生成</p>
+        <button id="btnPickLocal2" class="nv-pick">📁 选择本地视频</button>
+        <button id="btnPickFolder2" class="nv-pick nv-folder">📂 选择整个文件夹</button>
+        <a id="btnDownload" class="nv-pick nv-dl" target="_blank" rel="noopener noreferrer" hidden>⬇ 从网盘下载本集</a>
+      </div>
+    </div>
+
+    <input type="file" id="filePicker" accept="video/*,.mp4,.mov,.m4v" multiple hidden>
+    <input type="file" id="folderPicker" webkitdirectory directory multiple hidden>
+
+    <div class="video-bar">
+      <button id="btnMenu" class="icon-btn only-narrow" title="目录">☰</button>
+      <button id="btnFold" class="icon-btn only-narrow" title="收起视频，只听声音">📻</button>
+      <button id="btnPrev" class="icon-btn" title="上一集 (Alt+←)">◀</button>
+      <button id="btnPlay" class="icon-btn" title="播放/暂停 (空格)">▶</button>
+      <button id="btnNext" class="icon-btn" title="下一集 (Alt+→)">▶|</button>
+      <select id="rate" title="倍速">
+        <option value="1">1.0x</option>
+        <option value="1.25">1.25x</option>
+        <option value="1.5">1.5x</option>
+        <option value="1.75">1.75x</option>
+        <option value="2">2.0x</option>
+        <option value="0.75">0.75x</option>
+      </select>
+      <button id="btnPickLocal" class="icon-btn" title="选视频（可多选）">📁</button>
+      <button id="btnPickFolder" class="icon-btn" title="选整个文件夹">📂</button>
+      <a id="btnDownload2" class="icon-btn dl-btn" target="_blank" rel="noopener noreferrer" title="从网盘下载本集" hidden>⬇</a>
+      <div class="bar-title" id="epTitle">—</div>
+      <button id="btnStatus" class="status-badge" title="点一下切换学习状态">初学</button>
+    </div>
+  </section>
+
+  <!-- ============ 右：字幕 / 总结 / 导图 / 卡片 / 笔记 ============ -->
+  <section id="panel">
+    <nav id="tabs">
+      <button data-tab="subs" class="active">字幕</button>
+      <button data-tab="sum">总结</button>
+      <button data-tab="map">导图</button>
+      <button data-tab="cards">卡片</button>
+      <button data-tab="note">笔记</button>
+    </nav>
+
+    <div class="tab-body">
+
+      <div class="tab active" id="tab-subs">
+        <div class="subs-tools">
+          <input id="subsSearch" placeholder="在字幕里找…" autocomplete="off">
+          <label class="chk"><input type="checkbox" id="follow" checked> 跟随</label>
+        </div>
+        <ol id="subsList"></ol>
+      </div>
+
+      <div class="tab" id="tab-sum" hidden></div>
+
+      <div class="tab" id="tab-map" hidden>
+        <div class="map-tools">
+          <button id="btnMapFit">适应窗口</button>
+          <button id="btnMapOutline">切大纲视图</button>
+        </div>
+        <div id="mapBox"></div>
+      </div>
+
+      <div class="tab" id="tab-cards" hidden></div>
+
+      <div class="tab" id="tab-note" hidden>
+        <div class="note-tools">
+          <span class="hint">自动存在本机</span>
+          <button id="btnNoteDownload">下载 .md</button>
+        </div>
+        <textarea id="noteArea" placeholder="用你自己的话写。写不出来 = 这一集没学会。"></textarea>
+      </div>
+
+    </div>
+  </section>
+
+</div>
+
+<script src="assets/lock.js"></script>
+<script src="assets/glossary.js"></script>
+  <script src="assets/app.js"></script>
+<script>
+// 离线缓存：装一次，断网也能打开（需要 HTTPS 或 localhost）
+if ('serviceWorker' in navigator) {
+  // 有新版 Service Worker 接管时自动刷新一次，
+  // 这样你更新内容后，用户下次打开就是最新的
+  let swReloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swReloaded) return;
+    swReloaded = true;
+    location.reload();
+  });
+  addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js').then(reg => {
+      reg.update().catch(() => {});   // 每次打开都查一下有没有新版
+    }).catch(() => {});
+  });
+}
+</script>
+<script>window.__STUDY_LOG_URL__="https://1385872531-7kdve6tnoc.ap-chengdu.tencentscf.com";</script>
+</body>
+</html>

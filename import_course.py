@@ -25,6 +25,8 @@
 from __future__ import annotations
 
 import argparse
+import io
+import json
 import os
 import subprocess
 import sys
@@ -64,11 +66,50 @@ def run_step(no, total, name, cmd, args_list):
         return False, 0.0
 
 
+def save_course_data(idx, total, name):
+    """把这次跑出来的 data.json 存进 courses/<课程id>/。
+
+    这一步很关键：以前所有课共用项目根的一份 data.json，
+    导新课就把老课覆盖了。现在一门课一份，互不影响。
+    """
+    print()
+    print(f"  [{idx}/{total}] {name}")
+    print("  " + "─" * 56)
+    t0 = time.time()
+    src = os.path.join(HERE, "data.json")
+    if not os.path.exists(src):
+        say("没有 data.json，pipeline 可能没跑完", "✗")
+        return False, time.time() - t0
+    try:
+        with io.open(src, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        say(f"data.json 读不了：{e}", "✗")
+        return False, time.time() - t0
+    os.makedirs(cdir, exist_ok=True)
+    with io.open(cdata, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    n = len(data.get("episodes") or [])
+    say(f"存到 courses/{course}/data.json（{n} 集，"
+        f"{os.path.getsize(cdata)/1024/1024:.2f} MB）", "✓")
+    # 课程名如果还没有 course.json，给个默认的
+    mp = os.path.join(cdir, "course.json")
+    if not os.path.exists(mp):
+        with io.open(mp, "w", encoding="utf-8") as f:
+            json.dump({"name": course, "teacher": "", "desc": ""},
+                      f, ensure_ascii=False, indent=1)
+        say(f"建了 courses/{course}/course.json（想改显示名就编辑它）", "▸")
+    return True, time.time() - t0
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="一条命令把目录里的视频全部入库")
     ap.add_argument("--src", required=True, help="视频目录（会钻进子目录）")
-    ap.add_argument("--out", default=os.path.join("E:\\", "转码完成"),
+    ap.add_argument("--course", default="",
+                    help="课程 id（courses/<id>/）。不同老师不同课必须分开，"
+                         "不然会串到同一份数据里")
+    ap.add_argument("--out", default="",
                     help="转好的 mp4 放哪（默认 E:\\转码完成）")
 
     ap.add_argument("--no-retitle", action="store_true", help="不按内容改名")
@@ -92,6 +133,20 @@ def main():
     if not os.path.isdir(src):
         raise SystemExit(f"  目录不存在：{src}")
 
+    # ── 课程 id ──
+    # 每门课一份数据、一个输出目录。以前默认都往 E:\转码完成 里塞，
+    # 结果不同老师的课串在一起 —— 就是这么混的。
+    course = (args.course or "").strip()
+    if not course:
+        course = os.path.basename(src.rstrip("\\/"))
+    course = "".join(c for c in course if c.isalnum() or c in "-_") or "course"
+    cdir = os.path.join(HERE, "courses", course)
+    cdata = os.path.join(cdir, "data.json")
+
+    # 输出目录默认跟着课程走
+    if not args.out:
+        args.out = os.path.join("E:\\", "转码完成", course)
+
     # ── 先把要做的事列出来 ──
     steps = []
     steps.append(("转码 + 识别 + 整理", [PY, "-u", "pipeline.py",
@@ -106,7 +161,9 @@ def main():
     if not args.no_cross:
         steps.append(("跨课对照", [PY, "-u", "cross_check.py"]))
     if not args.no_web:
-        steps.append(("打包网站", [PY, "-u", "package.py"]))
+        # 先把这次的数据存进 courses/<id>/，再按课程打包
+        steps.append(("存这门课的数据", None))
+        steps.append(("打包网站（多课程）", [PY, "-u", "build_courses.py", course]))
         steps.append(("上传腾讯云", [PY, "-u", "cos_deploy.py", "--prune"]))
     if not args.no_feishu:
         steps.append(("推飞书", [PY, "-u", "feishu_push.py"]))
@@ -146,7 +203,11 @@ def main():
     t_all = time.time()
     results = []
     for i, (name, cmd) in enumerate(steps, 1):
-        ok, sec = run_step(i, len(steps), name, cmd, [])
+        # cmd 为 None 表示这一步是「把数据存到 courses/<id>/」
+        if cmd is None:
+            ok, sec = save_course_data(i, len(steps), name)
+        else:
+            ok, sec = run_step(i, len(steps), name, cmd, [])
         results.append((name, ok, sec))
         if not ok:
             print()

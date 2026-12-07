@@ -82,10 +82,16 @@ SHELL_FILES = ["index.html", "review.html", "report.html", "sw.js",
 SHELL_DIRS = ["assets"]
 
 
-def load_data():
-    p = os.path.join(HERE, "data.json")
+def load_data(path=""):
+    """读课程数据。path 为空就读项目根目录的 data.json。
+
+    多课程的时候每门课一份：courses/<课程id>/data.json
+    """
+    p = path or os.path.join(HERE, "data.json")
+    if not os.path.isabs(p):
+        p = os.path.join(HERE, p)
     if not os.path.exists(p):
-        sys.exit("  data.json 不存在，先跑 build.py")
+        sys.exit(f"  找不到课程数据：{p}")
     with open(p, encoding="utf-8") as f:
         return json.load(f)
 
@@ -168,7 +174,12 @@ def inline_single(html_path, data, out_path):
     data_tag = f"<script>window.__COURSE_DATA__={payload};</script>"
 
     # 术语表也内联。双击打开时是 file://，fetch 拿不到本地文件。
-    gpath = os.path.join(HERE, "glossary.json")
+    # 每门课可以有自己的术语表，没有就用公共的
+    gpath = os.path.join(os.path.dirname(os.path.abspath(args.data or "x")),
+                         "glossary.json") if args.data else \
+        os.path.join(HERE, "glossary.json")
+    if not os.path.exists(gpath):
+        gpath = os.path.join(HERE, "glossary.json")
     if os.path.exists(gpath):
         try:
             with open(gpath, encoding="utf-8") as gf:
@@ -210,6 +221,7 @@ def inline_single(html_path, data, out_path):
 def main():
     ap = argparse.ArgumentParser(description="打包成可部署的静态站点")
     ap.add_argument("--out", default="dist", help="输出目录（默认 dist）")
+    ap.add_argument("--data", default="", help="课程数据文件，默认项目根的 data.json")
     ap.add_argument("--with-video", action="store_true",
                     help="把 课程-通用/*.mp4 一起打进去（很大）")
     ap.add_argument("--single-file", action="store_true",
@@ -227,7 +239,7 @@ def main():
             json.dump(make_gate(args.gate), f, ensure_ascii=False, indent=2)
         say("访问密码已更新（gate.json）", "✓")
 
-    data = load_data()
+    data = load_data(args.data)
     out = args.out if os.path.isabs(args.out) else os.path.join(HERE, args.out)
 
     print()

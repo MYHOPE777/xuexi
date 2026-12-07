@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>学情报表 · 璇玑学习</title>
+<meta name="theme-color" content="#0b0f16">
+<style>
+:root{
+  --bg:#0b0f16; --bg2:#111823; --bg3:#161f2e; --line:#1f2a3a;
+  --fg:#e6edf3; --dim:#8b98ab; --accent:#444CFF;
+  --blue:#8ab4ff; --amber:#ffc45c; --green:#5ad1a5; --red:#ff8b82;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg);color:var(--fg);
+  font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+  padding:0 0 calc(40px + env(safe-area-inset-bottom));
+}
+.wrap{max-width:1080px;margin:0 auto;padding:0 16px}
+header{
+  padding:26px 0 18px;border-bottom:1px solid var(--line);margin-bottom:22px;
+}
+h1{margin:0 0 6px;font-size:21px;font-weight:650;letter-spacing:-.2px}
+.sub{font-size:12.5px;color:var(--dim);line-height:1.7}
+.sub a{color:var(--blue);text-decoration:none}
+.sub a:hover{text-decoration:underline}
+
+/* 总览卡片 */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));
+  gap:10px;margin:0 0 26px}
+.kpi{background:var(--bg2);border:1px solid var(--line);border-radius:11px;
+  padding:14px 15px}
+.kpi .v{font-size:25px;font-weight:700;line-height:1.1;
+  font-variant-numeric:tabular-nums;color:#fff}
+.kpi .k{font-size:11.5px;color:var(--dim);margin-top:5px}
+.kpi.hot .v{color:var(--amber)}
+
+section{margin:0 0 30px}
+h2{font-size:14.5px;font-weight:650;margin:0 0 4px;
+  display:flex;align-items:center;gap:8px}
+h2 .hint{font-size:11.5px;font-weight:400;color:var(--dim)}
+.panel{background:var(--bg2);border:1px solid var(--line);border-radius:12px;
+  padding:16px;margin-top:12px}
+
+/* 条形图 */
+.bars{display:flex;flex-direction:column;gap:9px}
+.bar{display:grid;grid-template-columns:minmax(70px,150px) 1fr 78px;
+  align-items:center;gap:10px;font-size:13px}
+.bar .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:var(--fg);cursor:default}
+.bar .track{height:9px;background:var(--bg3);border-radius:5px;overflow:hidden}
+.bar .fill{height:100%;border-radius:5px;background:linear-gradient(90deg,#444CFF,#7aa2ff)}
+.bar .fill.adv{background:linear-gradient(90deg,#b8860b,#ffc45c)}
+.bar .fill.miss{background:linear-gradient(90deg,#8a3b36,#ff8b82)}
+.bar .num{text-align:right;font-size:12px;color:var(--dim);
+  font-variant-numeric:tabular-nums}
+.bar .num b{color:var(--fg);font-weight:600}
+
+/* 表格 */
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:8px 6px;text-align:left;border-bottom:1px solid var(--line)}
+th{font-size:11.5px;color:var(--dim);font-weight:500;
+  position:sticky;top:0;background:var(--bg2)}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+tr:last-child td{border-bottom:0}
+
+/* 标签 */
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:20px;
+  background:var(--bg3);color:var(--dim)}
+.tag.adv{background:#3a2f18;color:var(--amber)}
+.tag.miss{background:#3a1f1d;color:var(--red)}
+
+/* 建议卡 */
+.sugg{display:flex;flex-wrap:wrap;gap:9px}
+.sugg .item{background:linear-gradient(135deg,#1c1f3a,#161f2e);
+  border:1px solid #2a3560;border-radius:10px;padding:11px 15px;
+  font-size:14px;font-weight:600;color:#cdd8ff}
+.sugg .item small{display:block;font-size:11px;font-weight:400;
+  color:var(--dim);margin-top:3px}
+
+/* 趋势 */
+.trend{display:flex;align-items:flex-end;gap:5px;height:92px;
+  overflow-x:auto;padding-bottom:2px}
+.trend .col{flex:0 0 auto;width:26px;display:flex;flex-direction:column;
+  justify-content:flex-end;align-items:center;gap:4px}
+.trend .b{width:100%;background:linear-gradient(180deg,#7aa2ff,#444CFF);
+  border-radius:4px 4px 0 0;min-height:3px}
+.trend .d{font-size:9.5px;color:var(--dim);white-space:nowrap}
+
+.empty{padding:34px 16px;text-align:center;color:var(--dim);font-size:13.5px;
+  line-height:1.9}
+.empty code{background:var(--bg3);padding:2px 7px;border-radius:5px;
+  font-size:12px;color:var(--blue)}
+footer{margin-top:34px;padding-top:16px;border-top:1px solid var(--line);
+  font-size:11.5px;color:var(--dim);line-height:1.8}
+@media(max-width:600px){
+  .bar{grid-template-columns:minmax(58px,96px) 1fr 64px;gap:8px;font-size:12.5px}
+  .kpi{padding:12px}
+  .kpi .v{font-size:21px}
+  h1{font-size:18px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>学情报表</h1>
+    <div class="sub" id="sub">正在加载…</div>
+  </header>
+
+  <div id="root"></div>
+
+  <footer>
+    学员点了哪些术语会记在他自己浏览器里，再自动上报到云端。
+    <br>统计口径：一个词被「几个人」查过，比被查了多少次更能说明问题 ——
+    同一个人查十次是没记住，十个人各查一次是真的新概念。
+    <br><a href="/">← 回到课程</a>
+  </footer>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  const $$ = s => document.querySelector(s);
+  const esc = s => String(s ?? '').replace(/[&<>"]/g,
+    c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  const LV = { '基础': '', '进阶': 'adv', '未收录': 'miss' };
+
+  function kpis(t) {
+    const items = [
+      [t.students, '在用学员'],
+      [t.hits, '术语查询次数', true],
+      [t.terms, '被查过的词'],
+      [t.missing, '术语表没收录'],
+      [t.days, '有数据的天数'],
+      [t.records, '上报记录'],
+    ];
+    return '<div class="kpis">' + items.map(([v, k, hot]) =>
+      `<div class="kpi${hot ? ' hot' : ''}"><div class="v">${v}</div>`
+      + `<div class="k">${k}</div></div>`).join('') + '</div>';
+  }
+
+  function bars(rows, kind) {
+    const max = Math.max(1, ...rows.map(r => r.n));
+    return '<div class="bars">' + rows.map(r => {
+      const cls = kind === 'miss' ? 'miss' : (LV[r.level] || '');
+      const pct = Math.max(2, Math.round(r.n / max * 100));
+      const right = kind === 'miss'
+        ? `<b>${r.n}</b> 次 · ${r.students} 人`
+        : `<b>${r.n}</b> 次 · ${r.students} 人`;
+      return '<div class="bar">'
+        + `<div class="name">${esc(r.term)}</div>`
+        + `<div class="track"><div class="fill ${cls}" style="width:${pct}%"></div></div>`
+        + `<div class="num">${right}</div>`
+        + '</div>';
+    }).join('') + '</div>';
+  }
+
+  function suggest(list, top) {
+    const byTerm = {};
+    (top || []).forEach(x => { byTerm[x.term] = x; });
+    return '<div class="sugg">' + list.map(t => {
+      const x = byTerm[t] || {};
+      return `<div class="item">${esc(t)}<small>`
+        + `${x.students || 1} 人查过 · 共 ${x.n || 1} 次</small></div>`;
+    }).join('') + '</div>';
+  }
+
+  function trend(days) {
+    if (!days.length) return '';
+    const max = Math.max(1, ...days.map(d => d.hits));
+    return '<div class="trend">' + days.map(d => {
+      const h = Math.max(3, Math.round(d.hits / max * 74));
+      const dd = d.date.slice(5);
+      const tip = `${d.date}：${d.students} 人，${d.hits} 次`;
+      return `<div class="col" title="${esc(tip)}">`
+        + `<div class="b" style="height:${h}px"></div>`
+        + `<div class="d">${esc(dd)}</div></div>`;
+    }).join('') + '</div>';
+  }
+
+  function table(rows, kind) {
+    return '<table><thead><tr>'
+      + '<th>词</th><th class="n">次数</th><th class="n">人数</th>'
+      + '<th>级别</th><th>涉及集</th></tr></thead><tbody>'
+      + rows.map(r => {
+        const tag = kind === 'miss' || r.level === '未收录'
+          ? '<span class="tag miss">未收录</span>'
+          : `<span class="tag ${r.level === '进阶' ? 'adv' : ''}">${esc(r.level)}</span>`;
+        const eps = (r.eps || []).join('、') || '—';
+        return `<tr><td>${esc(r.term)}</td>`
+          + `<td class="n">${r.n}</td><td class="n">${r.students}</td>`
+          + `<td>${tag}</td><td style="color:var(--dim);font-size:12px">${esc(eps)}</td></tr>`;
+      }).join('') + '</tbody></table>';
+  }
+
+  function render(d) {
+    const t = d.totals;
+    let h = kpis(t);
+
+    if (d.suggest && d.suggest.length) {
+      h += '<section><h2>建议单独讲一节 '
+        + '<span class="hint">多人反复查 = 大家都陌生</span></h2>'
+        + '<div class="panel">' + suggest(d.suggest, d.top) + '</div></section>';
+    }
+
+    if (d.top && d.top.length) {
+      h += '<section><h2>查得最多的词 <span class="hint">'
+        + '按总次数排</span></h2><div class="panel">'
+        + bars(d.top.slice(0, 12)) + '</div>';
+      if (d.top.length > 12) {
+        h += '<div class="panel">' + table(d.top.slice(12, 40)) + '</div>';
+      }
+      h += '</section>';
+    }
+
+    if (d.missing && d.missing.length) {
+      h += '<section><h2>术语表没收录的词 '
+        + '<span class="hint">下次生成自动补上</span></h2>'
+        + '<div class="panel">' + bars(d.missing.slice(0, 10), 'miss') + '</div>'
+        + '</section>';
+    }
+
+    if (d.days && d.days.length) {
+      h += '<section><h2>每天查询量</h2><div class="panel">'
+        + trend(d.days) + '</div></section>';
+    }
+
+    if (d.eps && d.eps.length) {
+      h += '<section><h2>哪些集的术语被查得多 '
+        + '<span class="hint">说明那几集概念密集</span></h2>'
+        + '<div class="panel"><table><thead><tr><th>集</th>'
+        + '<th class="n">相关查询</th></tr></thead><tbody>'
+        + d.eps.map(e => `<tr><td>第 ${esc(e.ep)} 集</td>`
+          + `<td class="n">${e.n}</td></tr>`).join('')
+        + '</tbody></table></div></section>';
+    }
+
+    return h;
+  }
+
+  async function load() {
+    try {
+      const r = await fetch('report_data.json?_=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const t = d.totals;
+      if (!t.hits && !t.records) throw new Error('empty');
+      $$('#sub').innerHTML = `数据更新于 ${esc(d.generated)}`
+        + ` · ${t.students} 位学员累计查了 ${t.hits} 次`;
+      $$('#root').innerHTML = render(d);
+    } catch (e) {
+      $$('#sub').textContent = '';
+      $$('#root').innerHTML =
+        '<div class="panel empty">'
+        + '还没有数据。<br><br>'
+        + '学员在课程页面点术语时会上报，'
+        + '攒一段时间后再跑一条命令生成报表：<br><br>'
+        + '<code>python report.py --publish</code>'
+        + '</div>';
+    }
+  }
+
+  load();
+})();
+</script>
+<script>window.__STUDY_LOG_URL__="https://1385872531-7kdve6tnoc.ap-chengdu.tencentscf.com";</script>
+</body>
+</html>
