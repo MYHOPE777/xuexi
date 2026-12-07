@@ -64,6 +64,7 @@
 
     <div class="video-bar">
       <button id="btnMenu" class="icon-btn only-narrow" title="目录">☰</button>
+      <button id="btnFold" class="icon-btn only-narrow" title="收起视频，只听声音">📻</button>
       <button id="btnPrev" class="icon-btn" title="上一集 (Alt+←)">◀</button>
       <button id="btnPlay" class="icon-btn" title="播放/暂停 (空格)">▶</button>
       <button id="btnNext" class="icon-btn" title="下一集 (Alt+→)">▶|</button>
@@ -129,7 +130,8 @@
 </div>
 
 <script src="assets/lock.js"></script>
-<script src="assets/app.js"></script>
+<script src="assets/glossary.js"></script>
+  <script src="assets/app.js"></script>
 <script>
 // 离线缓存：装一次，断网也能打开（需要 HTTPS 或 localhost）
 if ('serviceWorker' in navigator) {

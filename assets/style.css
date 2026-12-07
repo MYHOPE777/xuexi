@@ -661,3 +661,20 @@ html{
 .tab .point-block li > .ts-btn:first-child:hover{
   background:var(--accent); color:#fff;
 }
+
+/* ═══ 手机：收起视频只听声音 ═══ */
+/* 视频藏起来，但 <video> 元素本身保留 —— display:none 不影响播放，
+   音频照样走，字幕和总结能占满整屏。 */
+#app.vid-fold .video-wrap{ display:none; }
+#app.vid-fold{ grid-template-rows: auto minmax(0, 1fr); }
+#app.vid-fold #stage{ min-height:0; }
+#app.vid-fold .video-bar{
+  border-top: 1px solid var(--line);
+  background: var(--bg2);
+}
+/* 收起后底部加一条提示，免得不知道声音还在放 */
+#app.vid-fold #stage::after{
+  content: '📻 只听声音（再点 📻 展开画面）';
+  display: block; padding: 6px 12px 0;
+  font-size: 11.5px; color: var(--dim); text-align: center;
+}

@@ -44,7 +44,8 @@ def say(msg, tag="·"):
 
 
 # 要打包的文件（视频单独控制）
-SHELL_FILES = ["index.html", "review.html", "sw.js", "manifest.webmanifest", "data.json"]
+SHELL_FILES = ["index.html", "review.html", "sw.js", "manifest.webmanifest",
+               "data.json", "glossary.json"]
 SHELL_DIRS = ["assets"]
 
 
@@ -132,6 +133,17 @@ def inline_single(html_path, data, out_path):
     # 3. 内联数据（只插一次，放在第一个业务脚本之前）
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     data_tag = f"<script>window.__COURSE_DATA__={payload};</script>"
+
+    # 术语表也内联。双击打开时是 file://，fetch 拿不到本地文件。
+    gpath = os.path.join(HERE, "glossary.json")
+    if os.path.exists(gpath):
+        try:
+            with open(gpath, encoding="utf-8") as gf:
+                gpayload = json.dumps(json.load(gf), ensure_ascii=False,
+                                      separators=(",", ":"))
+            data_tag += f"\n<script>window.__GLOSSARY__={gpayload};</script>"
+        except Exception:
+            pass
     state = {"done": False}
 
     # 4. 内联业务脚本

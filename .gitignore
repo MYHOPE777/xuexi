@@ -76,3 +76,5 @@ _源文件清单.json
 _关机监控.log
 _今晚报告.txt
 _backup-before-cleanup.json
+api/
+glossary.json

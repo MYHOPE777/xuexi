@@ -44,6 +44,7 @@ const el = {
   subsSearch:$('#subsSearch'),
   follow:    $('#follow'),
   subsList:  $('#subsList'),
+  btnFold:   $('#btnFold'),
   tabSum:    $('#tab-sum'),
   tabCards:  $('#tab-cards'),
   mapBox:    $('#mapBox'),
@@ -864,6 +865,7 @@ function select(i) {
   LS.set('cp.last', i);
 
   const id = epId(e, i);
+  if (window.CpTerm) window.CpTerm.setEpisode(id);
   el.epTitle.textContent = e.title || `第 ${id} 集`;
   el.subsSearch.value = '';
   el.epFilter.value = '';
@@ -902,6 +904,39 @@ el.btnStatus.onclick = () => {
 };
 
 /* ---------------- 字幕 ---------------- */
+/* 手机端：收起视频只听声音。选择记在本地，下次进来还是收起的。 */
+function applyFold(on) {
+  const app = document.getElementById('app');
+  if (!app) return;
+  app.classList.toggle('vid-fold', !!on);
+  if (el.btnFold) el.btnFold.textContent = on ? '🎬' : '📻';
+  LS.set('cp.fold', on ? '1' : '0');
+}
+
+function initFold() {
+  if (!el.btnFold) return;
+  applyFold(LS.get('cp.fold', '0') === '1');
+  el.btnFold.onclick = () => {
+    const on = !document.getElementById('app').classList.contains('vid-fold');
+    applyFold(on);
+  };
+}
+
+
+async function bootExtras() {
+  initFold();
+  if (window.CpTerm) {
+    const ok = await window.CpTerm.load();
+    console.log('[术语表]', ok ? `${window.CpTerm.count()} 个词` : '没加载上');
+    // 加载完把当前这集重画一遍，字幕上就有标记了
+    if (ok && S.data) {
+      renderSubs();
+      renderSummary();     // 不管当前在哪个 tab，都重画一遍备着
+    }
+  }
+}
+
+
 function renderSubs() {
   const q = el.subsSearch.value.trim();
   const list = el.subsList;
@@ -924,7 +959,9 @@ function renderSubs() {
     if (hit) li.classList.add('hit');
     if (idx === S.cueIdx) li.classList.add('cur');
 
-    let html = esc(text);
+    // 先把专业词标出来，再叠搜索高亮。
+    // 术语标记只在纯文本上做，不碰已有的标签。
+    let html = (window.CpTerm && window.CpTerm.markup(text)) || esc(text);
     if (hit) {
       const re = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
       html = html.replace(re, m => `<mark>${m}</mark>`);
@@ -1025,6 +1062,9 @@ function setTab(name) {
     const t = $('#tab-' + k);
     if (t) t.hidden = k !== name;
   });
+  // 总结每次切过去都重画 —— 术语表是异步加载的，
+  // 只在 select() 时画一次的话，那时候还没加载完，词就标不上。
+  if (name === 'sum') renderSummary();
   if (name === 'map') renderMap();
   if (name === 'cards') renderCards();
 }
@@ -1066,7 +1106,9 @@ function renderSummary() {
                title="${esc(hint)}">${label}</button>`).join('') + '</div>';
   }
   if (povData.oneLine) {
-    h += `<div class="oneliner"><span class="lbl">一句话总结</span>${esc(povData.oneLine)}</div>`;
+    const _ol = (window.CpTerm && window.CpTerm.markup(povData.oneLine))
+      || esc(povData.oneLine);
+    h += `<div class="oneliner"><span class="lbl">一句话总结</span>${_ol}</div>`;
   }
   if ((ai.keywords || []).length) {
     h += `<div class="kw">${ai.keywords.map(k => `<span>${esc(k)}</span>`).join('')}</div>`;
@@ -1093,7 +1135,9 @@ function renderSummary() {
               const ts = (+p.t > 0)
                 ? `<button class="ts-btn" data-t="${+p.t}">${fmt(+p.t)}</button>`
                 : '';
-              return `<li>${ts}${esc(p.text || '')}</li>`;
+              const body = (window.CpTerm && window.CpTerm.markup(p.text || ''))
+                || esc(p.text || '');
+              return `<li>${ts}${body}</li>`;
             }).join('')}</ul>` : ''}
       </div>`;
     }
@@ -1322,6 +1366,7 @@ window.__CP__ = { ingestFiles, LOCAL, matchEpisode, probeDuration, scanDir, get 
 /* ---------------- 启动 ---------------- */
 loadData()
   .then(() => restoreFolderFS())     // 上次选过的文件夹自动接上
+  .then(() => bootExtras())          // 术语表 + 手机折叠
   .catch(err => {
     el.courseName.textContent = '加载失败';
     el.courseSub.textContent = String(err.message || err);
