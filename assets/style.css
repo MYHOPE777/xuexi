@@ -155,6 +155,7 @@ body.has-banner #app{ height: calc(100vh - 34px); }
   display: flex; flex-direction: column;
   align-items: center; justify-content: center;
   color: var(--fg-dim); gap: 4px; background: var(--bg);
+  padding: 12px; overflow: auto;
 }
 .no-video p{ margin: 0; }
 .nv-icon{ font-size: 42px; opacity: .25; margin-bottom: 8px; }
@@ -166,6 +167,23 @@ body.has-banner #app{ height: calc(100vh - 34px); }
   border-radius: 999px; padding: 8px 18px; font-size: 13px;
 }
 .nv-pick:hover{ background: #1d4470; color: #fff; }
+
+/* 上次那个文件夹还在 —— 放到最显眼的位置，一点就接上，不用再翻文件夹 */
+.nv-restore{
+  margin-top: 14px; padding: 12px 18px 14px;
+  border: 1px solid #2b4a6b; border-radius: 12px; background: #101b28;
+  display: flex; flex-direction: column; align-items: center; gap: 9px;
+  max-width: 88%;
+}
+.nv-restore[hidden]{ display: none; }
+.nv-restore-name{ font-size: 12.5px; color: var(--fg-dim); text-align: center; }
+.nv-restore-name b{ color: #e6edf6; font-weight: 600; word-break: break-all; }
+.nv-pick.nv-primary{
+  margin-top: 0; border-color: #4c9aff; background: #4c9aff; color: #0b1622;
+  font-weight: 600; padding: 9px 22px;
+}
+.nv-pick.nv-primary:hover{ background: #6cb0ff; color: #0b1622; }
+#btnRestore{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* 网盘下载按钮 */
 .nv-dl{

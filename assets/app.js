@@ -64,6 +64,9 @@ const el = {
   btnDownload:   $('#btnDownload'),
   btnDownload2:  $('#btnDownload2'),
   btnRestore:    $('#btnRestore'),
+  btnRestore2:   $('#btnRestore2'),
+  nvRestore:     $('#nvRestore'),
+  nvDirName:     $('#nvDirName'),
   nvTitle:       $('#nvTitle'),
   nvHint:        $('#nvHint'),
 };
@@ -462,8 +465,10 @@ function isVideo(file) {
   return (file.type || '').startsWith('video/');   // 其它才看 MIME
 }
 
-/* 一次处理一批文件：逐个认出是第几集，存进 LOCAL */
-async function ingestFiles(fileList, silent) {
+/* 一次处理一批文件：逐个认出是第几集，存进 LOCAL
+   opts.fast=true（自动接上上次的文件夹时用）：探时长少等一点，快点进正题 */
+async function ingestFiles(fileList, silent, opts) {
+  const fast = !!(opts && opts.fast);
   const files = [...fileList].filter(isVideo);
   if (!files.length) {
     if (!silent) showToast('这个文件夹里没找到视频文件');
@@ -479,7 +484,7 @@ async function ingestFiles(fileList, silent) {
   const unmatched = [];
   const unmatchedFiles = [];
   const riskyExt = new Set();
-  const probeMs = files.length > 5 ? 3000 : 8000;   // 文件多就快点过
+  const probeMs = fast ? 1200 : (files.length > 5 ? 3000 : 8000);
 
   for (let k = 0; k < files.length; k++) {
     const f = files[k];
@@ -679,6 +684,11 @@ const FS_OK = 'showDirectoryPicker' in window;
 const IDB_NAME = 'cp-fs';
 const IDB_STORE = 'kv';
 
+// 上次选的文件夹句柄。启动时先读出来放这儿 ——
+// 「重新授权」必须在用户点下去的那一下立刻调用 requestPermission，
+// 中间夹一个 await（读数据库）浏览器会认为不是用户操作，直接拒。
+let dirHandleCache = null;
+
 function idbOpen() {
   return new Promise((res, rej) => {
     const r = indexedDB.open(IDB_NAME, 1);
@@ -746,47 +756,121 @@ async function scanDir(dir, depth = 0, out = []) {
   return out;
 }
 
+/* 记住文件夹名字，好写在按钮上（读名字本身不用授权） */
+function dirName() {
+  return (dirHandleCache && dirHandleCache.name) || LS.get(K('dirname'), '');
+}
+
+/* 没视频那一块的文字：有没有「上次那个文件夹」，说法不一样。
+   两处都会调用它（面板初次显示 / 句柄读出来之后），保持一致，别自相矛盾。 */
+function refreshNvLocalText() {
+  if (!S.data || S.data.videoMode !== 'local') return;
+  if (S.localTried) return;                       // 选过文件但播不了，那是格式问题
+  if (!el.noVideo || el.noVideo.hidden) return;   // 面板没显示就别动
+  const p = el.nvTitle || el.noVideo.querySelector('p');
+  const hint = el.nvHint || el.noVideo.querySelector('.nv-hint');
+  if (!p) return;
+  if (dirHandleCache) {
+    p.textContent = '接着用上次那个文件夹就行';
+    if (hint) hint.innerHTML = '点下面<b>蓝色按钮</b>，不用再翻文件夹';
+  } else {
+    p.textContent = '选择这一集的视频';
+    if (hint) hint.innerHTML = '视频自己下载到本机，点下面按钮选进来，字幕会自动对上';
+  }
+}
+
+/* 把「继续用上次的文件夹」同步到界面两处：
+   中间那块（没视频时显示的面板）+ 左边抽屉底部 */
+function updateRestoreUI() {
+  const nm = dirName();
+  const has = !!dirHandleCache;
+  if (el.nvRestore) el.nvRestore.hidden = !has;
+  if (el.nvDirName) el.nvDirName.textContent = nm || '上次那个文件夹';
+  if (el.btnRestore) {
+    el.btnRestore.hidden = !has;
+    el.btnRestore.textContent = nm ? '📂 继续用「' + nm + '」' : '📂 继续用上次的文件夹';
+  }
+  refreshNvLocalText();
+}
+
+/* 启动时把句柄读进内存，但不问权限 —— 问权限必须等用户点 */
+async function preloadDirHandle() {
+  if (!FS_OK) return;
+  try {
+    const h = await idbGet('dir:' + CKEY);
+    if (h && typeof h.queryPermission === 'function') {
+      dirHandleCache = h;
+      if (h.name) LS.set(K('dirname'), h.name);
+    }
+  } catch {}
+  updateRestoreUI();
+}
+
+/* 扫一遍句柄对应的文件夹，把视频认到各集上 */
+async function ingestFromHandle(dir, silent) {
+  const files = await scanDir(dir);
+  if (!files.length) {
+    if (!silent) showToast('这个文件夹里没找到视频');
+    return false;
+  }
+  await ingestFiles(files, silent, { fast: true });
+  return true;
+}
+
+/* 每门课一个选择器编号：Chrome 会记住各编号上次待的目录，
+   这样 微客 的对话框下次直接开在 微客 的文件夹，不会开到别的课去。
+   编号只能是 [A-Za-z0-9_-]，中文要换成数字。 */
+function pickerId() {
+  let h = 0;
+  for (const ch of String(CKEY || 'x')) {
+    h = (h * 31 + (ch.codePointAt(0) || 0)) % 1000003;
+  }
+  return 'course-videos-' + h.toString(36);
+}
+
 async function pickFolderFS() {
   try {
-    const dir = await window.showDirectoryPicker({ mode: 'read', id: 'course-videos' });
+    const dir = await window.showDirectoryPicker({ mode: 'read', id: pickerId() });
+    dirHandleCache = dir;
     await idbSet('dir:' + CKEY, dir);
-    const files = await scanDir(dir);
-    if (!files.length) { showToast('这个文件夹里没找到视频'); return; }
-    await ingestFiles(files);
+    if (dir.name) LS.set(K('dirname'), dir.name);
+    updateRestoreUI();
+    await ingestFromHandle(dir, false);
   } catch (e) {
     if (e && e.name !== 'AbortError') showToast('选文件夹失败：' + (e.message || e));
   }
 }
 
+/* 刷新页面后自动接上（浏览器有时候还留着授权，这时候完全无感） */
 async function restoreFolderFS() {
   if (!FS_OK) return false;
-  let dir;
-  try { dir = await idbGet('dir:' + CKEY); } catch { return false; }
-  if (!dir || !dir.queryPermission) return false;
-
-  try {
-    const perm = await dir.queryPermission({ mode: 'read' });
-    if (perm !== 'granted') {
-      // 浏览器要求用户点一下才能重新授权
-      if (el.btnRestore) el.btnRestore.hidden = false;
-      return false;
-    }
-    const files = await scanDir(dir);
-    if (!files.length) return false;
-    await ingestFiles(files, true);
-    return true;
-  } catch { return false; }
+  await preloadDirHandle();
+  if (!dirHandleCache) return false;
+  let perm = 'prompt';
+  try { perm = await dirHandleCache.queryPermission({ mode: 'read' }); } catch { return false; }
+  if (perm !== 'granted') { updateRestoreUI(); return false; }   // 等用户点一下那个按钮
+  return ingestFromHandle(dirHandleCache, true);
 }
 
+/* 用户点「继续用这个文件夹」→ 浏览器弹一句「允许查看文件吗」，点允许就接上了。
+   注意：requestPermission 必须在这下点击里立刻调，前面不能有 await，
+   所以句柄是启动时就读好的（dirHandleCache）。 */
 async function reGrantFolder() {
+  if (!FS_OK) return;
   try {
-    const dir = await idbGet('dir:' + CKEY);
-    if (!dir) return;
+    let dir = dirHandleCache;
+    if (!dir) dir = await idbGet('dir:' + CKEY);     // 罕见：启动时还没读出来
+    if (!dir) { showToast('没记住上次的文件夹，麻烦再选一次'); return; }
     const perm = await dir.requestPermission({ mode: 'read' });
-    if (perm !== 'granted') { showToast('没有授权，请重新选文件夹'); return; }
-    if (el.btnRestore) el.btnRestore.hidden = true;
-    const files = await scanDir(dir);
-    if (files.length) await ingestFiles(files, true);
+    if (perm !== 'granted') {
+      showToast('浏览器没给出权限 —— 再点一次那个蓝色按钮试试');
+      return;
+    }
+    dirHandleCache = dir;
+    if (dir.name) LS.set(K('dirname'), dir.name);
+    updateRestoreUI();
+    const ok = await ingestFromHandle(dir, true);
+    if (ok) showToast(`✓ 接上了「${dir.name}」，这次不用再选`);
   } catch (e) {
     showToast('恢复失败：' + (e.message || e));
   }
@@ -885,8 +969,7 @@ function playNextSource() {
         + '请下载 <b>mp4 版本</b>再试，或者换 iPad 打开';
     } else if (S.data && S.data.videoMode === 'local') {
       // 视频不在服务器上，就等用户自己选文件
-      p.textContent = '选择这一集的视频';
-      hint.innerHTML = '视频自己下载到本机，点下面按钮选进来，字幕会自动对上';
+      refreshNvLocalText();
     } else if (S.hadSource) {
       p.textContent = '这个格式浏览器播不了';
       hint.innerHTML = '跑一次 <code>python build.py</code> 自动转成 mp4';
@@ -1801,6 +1884,7 @@ el.btnNoteDownload.onclick = () => {
 };
 
 if (el.btnRestore) el.btnRestore.onclick = reGrantFolder;
+if (el.btnRestore2) el.btnRestore2.onclick = reGrantFolder;
 
 /* 导出学习记录：学员查过哪些术语、哪些词没收录。
    纯本地记录，点一下就下载一个 json，发给助教做统计。 */
@@ -1831,6 +1915,12 @@ if (el.btnStudyLog) el.btnStudyLog.onclick = () => {
 window.__CP__ = { ingestFiles, LOCAL, matchEpisode, probeDuration, scanDir, get S() { return S; } };
 
 /* ---------------- 启动 ---------------- */
+// 让浏览器别在空间紧张时清理我们的 IndexedDB —— 里面存着「上次选的文件夹」，
+// 清掉就只能重新选了。
+if (navigator.storage && navigator.storage.persist) {
+  navigator.storage.persist().catch(() => {});
+}
+
 loadData()
   .then(() => restoreFolderFS())     // 上次选过的文件夹自动接上
   .then(() => bootExtras())          // 术语表 + 手机折叠

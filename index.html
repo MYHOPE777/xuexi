@@ -53,7 +53,7 @@
     </div>
     <ul id="epList"></ul>
     <div class="side-foot">
-      <button id="btnRestore" title="重新授权上次选过的视频文件夹" hidden>📂 恢复本地视频</button>
+      <button id="btnRestore" title="接着用上次选过的视频文件夹，不用再翻一遍" hidden>📂 恢复本地视频</button>
       <button id="btnStudyLog" title="导出你查过哪些术语，交给助教做统计">📊 导出学习记录</button>
       <a id="btnSwitchCourse2" href="../" class="side-link"
          title="回到课程列表，换一门课">⇄ 换一门课</a>
@@ -75,6 +75,11 @@
         <div class="nv-icon">▶</div>
         <p id="nvTitle">这一集还没有可播放的视频</p>
         <p class="nv-hint" id="nvHint">跑一次 <code>python build.py</code> 生成</p>
+        <!-- 上次选过的文件夹还在：一点就接上，不用再翻文件夹 -->
+        <div id="nvRestore" class="nv-restore" hidden>
+          <div class="nv-restore-name">上次用的文件夹：<b id="nvDirName">—</b></div>
+          <button id="btnRestore2" class="nv-pick nv-primary">📂 继续用这个文件夹</button>
+        </div>
         <button id="btnPickLocal2" class="nv-pick">📁 选择本地视频</button>
         <button id="btnPickFolder2" class="nv-pick nv-folder">📂 选择整个文件夹</button>
         <a id="btnDownload" class="nv-pick nv-dl" target="_blank" rel="noopener noreferrer" hidden>⬇ 从网盘下载本集</a>
