@@ -130,7 +130,14 @@ def load_config(require_creds=True):
     return cfg
 
 
+# 没有扩展名、但要按 html 处理的文件
+NO_EXT_HTML = {"report"}
+
+
 def mime_of(path):
+    # 先看是不是这种「没扩展名但其实是网页」的
+    if os.path.basename(path) in NO_EXT_HTML:
+        return "text/html; charset=utf-8"
     ext = os.path.splitext(path)[1].lower()
     if ext in MIME_FIX:
         return MIME_FIX[ext]
@@ -142,7 +149,7 @@ def cache_of(key):
     name = os.path.basename(key)
     ext = os.path.splitext(key)[1].lower()
     # 代码和内容类：每次都问服务器（没变的话返回 304，很省）
-    if name in NO_CACHE or ext in NO_CACHE_EXT:
+    if name in NO_CACHE or name in NO_EXT_HTML or ext in NO_CACHE_EXT:
         return "no-cache, must-revalidate"
     # 图片：缓存一天
     return "public, max-age=86400"

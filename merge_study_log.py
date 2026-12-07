@@ -52,9 +52,16 @@ def load_files(patterns, folder):
         try:
             with io.open(p, encoding="utf-8") as f:
                 d = json.load(f)
-            if d.get("kind") != "study-log":
+            # 网页导出的带 kind="study-log"；
+            # 云函数存到 COS 的那份没有 kind 字段，只有 sid/hits/missing。
+            # 两种都要认，不然从 COS 拉下来的全被跳过。
+            is_log = (d.get("kind") == "study-log"
+                      or "hits" in d or "missing" in d)
+            if not is_log:
                 say(f"跳过（不是学习记录）：{os.path.basename(p)}", "!")
                 continue
+            if not d.get("_file"):
+                d["_file"] = os.path.basename(p)
             d["_file"] = os.path.basename(p)
             out.append(d)
         except Exception as e:

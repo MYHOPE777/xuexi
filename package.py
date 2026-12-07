@@ -77,8 +77,8 @@ def study_log_tag():
 
 
 # 要打包的文件（视频单独控制）
-SHELL_FILES = ["index.html", "review.html", "sw.js", "manifest.webmanifest",
-               "data.json", "glossary.json"]
+SHELL_FILES = ["index.html", "review.html", "report.html", "sw.js",
+               "manifest.webmanifest", "data.json", "glossary.json"]
 SHELL_DIRS = ["assets"]
 
 
@@ -378,7 +378,16 @@ def main():
     say("README.txt", "✓")
 
     print()
+    print()
     print("  " + "─" * 52)
+
+    # /report 这种不带扩展名的地址，只要桶里有同名对象就行。
+    rp = os.path.join(out, "report.html")
+    if os.path.exists(rp):
+        import shutil as _sh
+        _sh.copy2(rp, os.path.join(out, "report"))
+        say("另外生成 report（不带扩展名），/report 也能直接打开", "▸")
+
     if total < 1024 * 1024:
         say(f"合计 {total/1024:.0f} KB —— 传哪儿都行", "★")
     else:
