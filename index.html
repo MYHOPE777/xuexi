@@ -55,6 +55,7 @@
     <div class="side-foot">
       <button id="btnRestore" title="接着用上次选过的视频文件夹，不用再翻一遍" hidden>📂 恢复本地视频</button>
       <button id="btnStudyLog" title="导出你查过哪些术语，交给助教做统计">📊 导出学习记录</button>
+      <button id="btnLockOut" title="忘掉这台设备上记住的密码，下次要重新输">🔒 退出登录</button>
       <a id="btnSwitchCourse2" href="../" class="side-link"
          title="回到课程列表，换一门课">⇄ 换一门课</a>
       <button id="btnReload" title="改完 data.json 后点这里">重新加载数据</button>
@@ -98,12 +99,14 @@
       <button id="btnPlay" class="icon-btn" title="播放/暂停 (空格)">▶</button>
       <button id="btnNext" class="icon-btn" title="下一集 (Alt+→)">▶|</button>
       <select id="rate" title="倍速">
+        <option value="0.5">0.5x</option>
+        <option value="0.75">0.75x</option>
         <option value="1">1.0x</option>
         <option value="1.25">1.25x</option>
         <option value="1.5">1.5x</option>
         <option value="1.75">1.75x</option>
         <option value="2">2.0x</option>
-        <option value="0.75">0.75x</option>
+        <option value="2.5">2.5x</option>
       </select>
       <button id="btnPickLocal" class="icon-btn" title="选视频（可多选）">📁</button>
       <button id="btnPickFolder" class="icon-btn" title="选整个文件夹">📂</button>

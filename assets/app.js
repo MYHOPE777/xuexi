@@ -64,6 +64,7 @@ const el = {
   btnDownload:   $('#btnDownload'),
   btnDownload2:  $('#btnDownload2'),
   btnRestore:    $('#btnRestore'),
+  btnLockOut:    $('#btnLockOut'),
   btnRestore2:   $('#btnRestore2'),
   nvRestore:     $('#nvRestore'),
   nvDirName:     $('#nvDirName'),
@@ -1190,6 +1191,14 @@ function initFold() {
 
 async function bootExtras() {
   initFold();
+
+  // 倍速按课程记住：音频课程设成 1.5x 听完一集，下一集、下次进来都还是 1.5x
+  const savedRate = LS.get(K('rate'), '');
+  if (savedRate && [...el.rate.options].some(o => o.value === savedRate)) {
+    el.rate.value = savedRate;
+    el.video.playbackRate = +savedRate || 1;
+  }
+
   if (window.CpTerm) {
     const ok = await window.CpTerm.load();
     console.log('[术语表]', ok ? `${window.CpTerm.count()} 个词` : '没加载上');
@@ -1397,7 +1406,10 @@ el.btnPlay.onclick = () => {
 };
 el.btnPrev.onclick = () => select(Math.max(0, S.ep - 1));
 el.btnNext.onclick = () => select(Math.min(S.data.episodes.length - 1, S.ep + 1));
-el.rate.onchange = () => { el.video.playbackRate = +el.rate.value || 1; };
+el.rate.onchange = () => {
+  el.video.playbackRate = +el.rate.value || 1;
+  LS.set(K('rate'), el.rate.value);        // 记在这门课名下，下次还是这个速度
+};
 
 el.btnReload.onclick = () => location.reload();
 el.epFilter.oninput = renderSidebar;
@@ -1956,6 +1968,12 @@ el.btnNoteDownload.onclick = () => {
 
 if (el.btnRestore) el.btnRestore.onclick = reGrantFolder;
 if (el.btnRestore2) el.btnRestore2.onclick = reGrantFolder;
+
+// 退出登录：忘掉这台设备上记住的密码（手机被别人拿去时用）
+if (el.btnLockOut) el.btnLockOut.onclick = () => {
+  if (window.CPLock && window.CPLock.lockOut) window.CPLock.lockOut();
+  else showToast('这个部署没有密码门');
+};
 
 /* 导出学习记录：学员查过哪些术语、哪些词没收录。
    纯本地记录，点一下就下载一个 json，发给助教做统计。 */

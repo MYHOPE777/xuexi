@@ -59,6 +59,9 @@ PROBE = r"""
       err: v && v.error ? v.error.code : 0,
       hasSigner: !!window.__STUDY_LOG_URL__,
       srcLen: src.length,
+      rateOpts: Array.prototype.map.call(
+        document.querySelectorAll('#rate option'), function (o) { return o.value; }
+      ).join(','),
       bodyHead: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 100),
       ms: Date.now() - t0
     };

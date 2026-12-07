@@ -19,6 +19,54 @@
   'use strict';
 
   const PW_KEY = 'cp.pw';        // 记住密码，省得每次输
+  const PW_SESSION = 'cp.pw.s';  // 不记住时的临时副本（关掉标签页就没了）
+  const PW_DAYS = 7;             // 记住几天。改成 0 = 永远不记住，每次都问
+  let rememberMe = true;         // 登录框那个勾选，默认勾上
+
+  /* 读密码：过期的当没有；旧的纯字符串格式顺手升级成带有效期的 */
+  function readPW() {
+    let pw = '';
+    try {
+      const raw = localStorage.getItem(PW_KEY) || '';
+      if (raw) {
+        if (raw.charAt(0) === '{') {
+          const o = JSON.parse(raw) || {};
+          if (o.exp && Date.now() > o.exp) {
+            localStorage.removeItem(PW_KEY);       // 到期了，重新问
+          } else if (o.pw) {
+            pw = o.pw;
+          }
+        } else {
+          pw = raw;                                 // 老格式
+          writePW(pw, true);                        // 补上有效期
+        }
+      }
+    } catch (e) {}
+    if (!pw) {
+      try { pw = sessionStorage.getItem(PW_SESSION) || ''; } catch (e) {}
+    }
+    return pw;
+  }
+
+  /* 写密码：记住就存 localStorage（带有效期），不记住只存本标签页 */
+  function writePW(pw, remember) {
+    const keep = (remember === undefined ? rememberMe : remember) && PW_DAYS > 0;
+    try {
+      if (keep) {
+        localStorage.setItem(PW_KEY,
+          JSON.stringify({ pw: pw, exp: Date.now() + PW_DAYS * 86400000 }));
+        sessionStorage.removeItem(PW_SESSION);
+      } else {
+        localStorage.removeItem(PW_KEY);
+        sessionStorage.setItem(PW_SESSION, pw);
+      }
+    } catch (e) {}
+  }
+
+  function clearPW() {
+    try { localStorage.removeItem(PW_KEY); } catch (e) {}
+    try { sessionStorage.removeItem(PW_SESSION); } catch (e) {}
+  }
 
   /* ---------- 样式（自己注入，两个页面都能用） ---------- */
   const CSS = `
@@ -37,12 +85,20 @@
 #cpLock .lock-icon{ font-size:30px; line-height:1; margin-bottom:12px; }
 #cpLock .lock-title{ font-size:17px; font-weight:600; margin-bottom:4px; }
 #cpLock .lock-sub{ font-size:12.5px; color:#8b98ab; margin-bottom:18px; }
-#cpLock input{
+#cpLock input[type="password"]{
   width:100%; box-sizing:border-box; padding:11px 13px; font-size:14px;
   background:#0e1420; border:1px solid #2a3547; border-radius:9px;
   color:#e6edf3; outline:none; transition:border-color .15s;
 }
-#cpLock input:focus{ border-color:#444CFF; }
+#cpLock input[type="password"]:focus{ border-color:#444CFF; }
+#cpLock .lock-remember{
+  display:flex; align-items:center; gap:7px; justify-content:center;
+  margin:10px 0 2px; font-size:12.5px; color:#8b98ab; cursor:pointer;
+  user-select:none;
+}
+#cpLock .lock-remember input{
+  width:14px; height:14px; margin:0; accent-color:#444CFF; cursor:pointer;
+}
 #cpLock .lock-err{
   min-height:17px; margin:9px 0 4px; font-size:12px; color:#ff7b72;
 }
@@ -114,6 +170,10 @@
           '  <div class="lock-sub">需要访问密码</div>' +
           '  <input id="cpLockInput" type="password" placeholder="输入密码" ' +
           '         autocomplete="current-password" spellcheck="false">' +
+          '  <label class="lock-remember">' +
+          '    <input id="cpLockRemember" type="checkbox" checked>' +
+          '    <span>在这台设备上记住 ' + PW_DAYS + ' 天</span>' +
+          '  </label>' +
           '  <div class="lock-err" id="cpLockErr"></div>' +
           '  <button id="cpLockBtn">进入</button>' +
           '</div>';
@@ -122,6 +182,10 @@
         const input = box.querySelector('#cpLockInput');
         const btn = box.querySelector('#cpLockBtn');
         const err = box.querySelector('#cpLockErr');
+        const rem = box.querySelector('#cpLockRemember');
+        if (rem) {
+          rem.addEventListener('change', () => { rememberMe = !!rem.checked; });
+        }
 
         const submit = () => {
           const v = input.value.trim();
@@ -237,8 +301,7 @@
 
   /* ---------- 反复问密码，直到指纹对上 ---------- */
   async function gateLoop(gate) {
-    let pw = '';
-    try { pw = localStorage.getItem(PW_KEY) || ''; } catch {}
+    let pw = readPW();
 
     let hint = '';
     for (let tries = 0; tries < 8; tries++) {
@@ -247,11 +310,11 @@
         pw = await askPassword(hint);
       }
       if (await checkGate(gate, pw)) {
-        try { localStorage.setItem(PW_KEY, pw); } catch {}
+        writePW(pw);
         closeLock();
         return;
       }
-      try { localStorage.removeItem(PW_KEY); } catch {}
+      clearPW();
       pw = '';
       hint = '密码不对，再试一次';
       showLockError(hint);
@@ -263,8 +326,7 @@
 
   /* ---------- 反复问密码直到正确 ---------- */
   async function unlockLoop(blob) {
-    let pw = '';
-    try { pw = localStorage.getItem(PW_KEY) || ''; } catch {}
+    let pw = readPW();
 
     let hint = '';
     for (let tries = 0; tries < 8; tries++) {
@@ -274,11 +336,11 @@
       }
       try {
         const data = await decrypt(blob, pw);
-        try { localStorage.setItem(PW_KEY, pw); } catch {}
+        writePW(pw);
         closeLock();
         return data;
       } catch (e) {
-        try { localStorage.removeItem(PW_KEY); } catch {}
+        clearPW();
         pw = '';
         hint = '密码不对，再试一次';
         showLockError(hint);
@@ -292,9 +354,13 @@
 
   /* ---------- 退出：清掉记住的密码 ---------- */
   function lockOut() {
-    try { localStorage.removeItem(PW_KEY); } catch {}
+    clearPW();
     location.reload();
   }
 
-  global.CPLock = { load, lockOut, decrypt, askPassword };
+  global.CPLock = {
+    load, lockOut, decrypt, askPassword,
+    // 给测试用（tools/check_lock.js），页面里用不到
+    __pw: { read: readPW, write: writePW, clear: clearPW, days: () => PW_DAYS },
+  };
 })(window);
