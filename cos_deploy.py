@@ -247,6 +247,10 @@ def main():
 
     # 清掉旧版本残留？不做——风险大，宁可留着
 
+    # 这些前缀是「数据」，不是「网站文件」，--prune 绝对不能碰。
+    # 踩过一次：--prune 把 study-logs/ 里学员上报的记录全删了。
+    PROTECTED = ("study-logs/", "scf/", "backup/", "logs/")
+
     # 清掉云端多出来的文件（比如换成加密版后，旧的明文 data.json）
     if args.prune:
         print()
@@ -264,7 +268,14 @@ def main():
                     break
                 marker = batch[-1]["Key"]
 
-            extra = [k for k in remote if k not in local_keys]
+            keep = [k for k in remote
+                    if k not in local_keys
+                    and any(k.startswith(p) for p in PROTECTED)]
+            if keep:
+                say(f"跳过 {len(keep)} 个数据文件（study-logs 之类）", "▸")
+            extra = [k for k in remote
+                     if k not in local_keys
+                     and not any(k.startswith(p) for p in PROTECTED)]
             if not extra:
                 say("云端没有多余文件", "✓")
             else:

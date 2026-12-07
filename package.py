@@ -43,6 +43,39 @@ def say(msg, tag="·"):
     print(f"  {tag} {msg}", flush=True)
 
 
+def inject_study_log(html_path):
+    """给 html 插一行上报网址。已经插过就跳过，返回有没有动。"""
+    tag = study_log_tag()
+    if not tag:
+        return False
+    try:
+        with open(html_path, encoding="utf-8") as f:
+            h = f.read()
+    except Exception:
+        return False
+    if "__STUDY_LOG_URL__" in h or "</body>" not in h:
+        return False
+    h = h.replace("</body>", tag + "</body>", 1)
+    try:
+        with open(html_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(h)
+        return True
+    except Exception:
+        return False
+
+
+def study_log_tag():
+    """把学习数据上报的网址注进页面。
+
+    网址在 keys.env 的 STUDY_LOG_URL 里（由云函数触发器给的）。
+    没有就不注 —— 前端检测不到就不上报，功能不受影响。
+    """
+    url = os.environ.get("STUDY_LOG_URL", "").strip()
+    if not url:
+        return ""
+    return f'<script>window.__STUDY_LOG_URL__={json.dumps(url)};</script>\n'
+
+
 # 要打包的文件（视频单独控制）
 SHELL_FILES = ["index.html", "review.html", "sw.js", "manifest.webmanifest",
                "data.json", "glossary.json"]
@@ -160,6 +193,10 @@ def inline_single(html_path, data, out_path):
             prefix = data_tag + "\n"
         return prefix + f"<script>\n{js}\n</script>"
     html = re.sub(r'<script src="((?:assets/)[^"]+\.js)"></script>', repl_js, html)
+    # 单文件模式下数据标签已经塞过了，这里再补上报网址
+    tag = study_log_tag()
+    if tag:
+        html = html.replace("</body>", tag + "</body>", 1)
 
     # 万一没匹配到脚本标签，退一步把数据直接加在 </body> 前
     if not state["done"]:
@@ -269,6 +306,9 @@ def main():
                 json.dump(data, fp, ensure_ascii=False, indent=1)
         else:
             shutil.copy2(src, dst)
+            # html 里要带上上报网址
+            if f.endswith(".html") and inject_study_log(dst):
+                say(f"{f:<24} 已注入上报网址", "▸")
         sz = os.path.getsize(dst)
         total += sz
         say(f"{f:<24} {sz/1024:>7.1f} KB", "✓")

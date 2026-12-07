@@ -91,10 +91,14 @@ exports.main_handler = async (event) => {
   // 一个学员一天一个文件，覆盖写；体积可控，也方便直接看
   const key = `${PREFIX}${day}/${sid}.json`;
 
+  // 两种取密钥的方式，先看函数有没有配「运行角色」：
+  //   配了角色  → 运行时会注入 TENCENTCLOUD_SECRETID / SECRETKEY（临时密钥，更安全）
+  //   没配角色  → 退回到环境变量里的 COS_SECRET_ID / COS_SECRET_KEY（长期密钥）
+  // 没配角色也能跑，省了在 CAM 里建角色的步骤。
   const cos = new COS({
-    SecretId: process.env.TENCENTCLOUD_SECRETID,
-    SecretKey: process.env.TENCENTCLOUD_SECRETKEY,
-    SessionToken: process.env.TENCENTCLOUD_SESSIONTOKEN,
+    SecretId: process.env.TENCENTCLOUD_SECRETID || process.env.COS_SECRET_ID,
+    SecretKey: process.env.TENCENTCLOUD_SECRETKEY || process.env.COS_SECRET_KEY,
+    SessionToken: process.env.TENCENTCLOUD_SESSIONTOKEN || undefined,
   });
 
   try {

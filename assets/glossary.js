@@ -42,6 +42,7 @@
     if (epId && !r.eps.includes(epId)) r.eps.push(epId);
     m[k] = r;
     writeJSON(LOG_KEY, m);
+    report(false);
   }
 
   function logMissing(term, epId) {
@@ -52,7 +53,60 @@
     if (epId && !r.eps.includes(epId)) r.eps.push(epId);
     m[k] = r;
     writeJSON(MISS_KEY, m);
+    report(false);
   }
+
+  // ══════════ 自动上报 ══════════
+  // 网址是打包时注入的（window.__STUDY_LOG_URL__）。
+  // 没有就不上报，学员完全无感，也不会报错。
+  const SID_KEY = 'cp.sid';
+  let _pending = null;
+  let _lastSent = 0;
+
+  function sid() {
+    let v = '';
+    try { v = localStorage.getItem(SID_KEY) || ''; } catch {}
+    if (!v) {
+      v = 'u' + Math.random().toString(36).slice(2, 10)
+        + Date.now().toString(36).slice(-4);
+      try { localStorage.setItem(SID_KEY, v); } catch {}
+    }
+    return v;
+  }
+
+  /** 攒一下再发，别点一下发一次请求。 */
+  function report(force) {
+    const url = window.__STUDY_LOG_URL__;
+    if (!url) return;
+    const now = Date.now();
+    if (!force && now - _lastSent < 30000) {
+      if (_pending) clearTimeout(_pending);
+      _pending = setTimeout(() => { _pending = null; report(true); }, 30000);
+      return;
+    }
+    _lastSent = now;
+    const payload = {
+      sid: sid(),
+      hits: readJSON(LOG_KEY, {}),
+      missing: readJSON(MISS_KEY, {}),
+    };
+    // keepalive 让页面关闭时也能发出去
+    try {
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive: true,
+        mode: 'cors',
+      }).catch(() => {});
+    } catch {}
+  }
+
+  // 离开页面时补发一次
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') report(true);
+  });
+  window.addEventListener('pagehide', () => report(true));
 
   // ══════════ 加载 ══════════
   async function load() {
@@ -243,6 +297,7 @@
       };
     },
     clearLog() { writeJSON(LOG_KEY, {}); writeJSON(MISS_KEY, {}); },
+    report,
     count() { return G.map.size; },
   };
 })();
