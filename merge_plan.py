@@ -31,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+import shutil
 import tempfile
 import time
 
@@ -100,9 +101,13 @@ def start_time(name):
     return None
 
 
-def scan(src):
+def scan(src, exclude=""):
     items = []
+    ex = os.path.abspath(exclude) if exclude else ""
     for root, _dirs, files in os.walk(src):
+        # 输出目录不能当输入，不然合出来的又被合一遍
+        if ex and os.path.abspath(root).startswith(ex):
+            continue
         for n in files:
             if os.path.splitext(n)[1].lower() not in VIDEO_EXT:
                 continue
@@ -220,7 +225,7 @@ def main():
     print("  合并连续录制的片段")
     print("  " + "═" * 66)
 
-    items = scan(src)
+    items = scan(src, out)
     if not items:
         say("没找到视频", "✗")
         return 0
@@ -267,6 +272,25 @@ def main():
     ok = fail = single = 0
     for i, (g, _gapm) in enumerate(groups, 1):
         if len(g) == 1:
+            # 只有一个文件的也要放进 _合并，不然那个目录不是完整的一套，
+            # 导入的时候还得从两个地方凑。
+            # 用硬链接：不占空间、瞬间完成，删除其中一个另一个还在。
+            src1 = g[0]["path"]
+            stem = os.path.splitext(g[0]["name"])[0]
+            if g[0]["start"]:
+                stem = g[0]["start"].strftime("%Y%m%d-%H%M") + " " + stem[:20]
+            ext = os.path.splitext(g[0]["name"])[1] or ".mov"
+            dst1 = os.path.join(out, f"{i:02d} {stem}{ext}")
+            if not os.path.exists(dst1):
+                try:
+                    os.link(src1, dst1)          # 硬链接，同一块盘才支持
+                except Exception:
+                    try:
+                        shutil.copy2(src1, dst1)  # 跨盘就退化成正经复制
+                    except Exception as e:
+                        say(f"[{i}/{len(groups)}] {stem[:36]} 放不进 _合并：{e}", "✗")
+                        fail += 1
+                        continue
             single += 1
             continue
         name = os.path.splitext(g[0]["name"])[0]

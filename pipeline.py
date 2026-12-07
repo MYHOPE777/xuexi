@@ -216,6 +216,22 @@ def free_gb(path):
 
 # ══════════════════════ 每一步 ══════════════════════
 
+def drop_source(path, size, args, tag="✓"):
+    """转码成功后立刻删源文件，把空间腾出来。
+
+    --keep-video 时不删。删不掉的（被占用之类）只提醒，不当失败。
+    """
+    if args.keep_video:
+        return 0
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+            return size
+    except Exception as e:
+        say(f"源文件没删掉（{os.path.basename(path)}）：{e}", "!")
+    return 0
+
+
 def step_convert(src, dst, info, args, enc, quiet=False, on_progress=None):
     """① 变成能播的 mp4。返回 (成功吗, 说明, 是不是白拷的)."""
     action = BC.choose_action(info, "full")     # Web 版只认 full
@@ -264,15 +280,23 @@ def step_ai(cues, title, args):
     return B.make_ai(cues, title, cfg)
 
 
-def _paths_of(f, out_root):
+def _course_dir(f, course):
+    """输出子目录：源目录里有子文件夹就照搬，没有就用课程名。
+
+    这样每门课在输出目录里各占一个文件夹，
+    不会所有课的 mp4 都堆在根目录分不清。
+    """
+    return f["rel_dir"] or course
+
+
+def _paths_of(f, out_root, course):
     """一个源文件 → (相对路径, 目标 mp4 路径)"""
     rel = os.path.join(f["rel_dir"], f["name"]) if f["rel_dir"] else f["name"]
-    dst = (os.path.join(out_root, f["rel_dir"], f["stem"] + ".mp4")
-           if f["rel_dir"] else os.path.join(out_root, f["stem"] + ".mp4"))
+    dst = os.path.join(out_root, _course_dir(f, course), f["stem"] + ".mp4")
     return rel, dst
 
 
-def prewarm(files, args, out_root, enc, cache_path, cache):
+def prewarm(files, args, out_root, enc, cache_path, cache, course=""):
     """先并发把重的活干完：转码 → 识别 → 整理。
 
     为什么这么排：
@@ -295,7 +319,7 @@ def prewarm(files, args, out_root, enc, cache_path, cache):
     # ── 阶段 A：并发转码 ──
     todo = []
     for f in files:
-        rel, dst = _paths_of(f, out_root)
+        rel, dst = _paths_of(f, out_root, course)
         if (os.path.exists(dst) and os.path.getsize(dst) > 1024 * 512
                 and not args.force):
             continue
@@ -347,9 +371,11 @@ def prewarm(files, args, out_root, enc, cache_path, cache):
                     bar.drop(sl)
                     return rel, False, note
                 os.replace(tmp, dst)
+                # 转好了就删源文件，边转边腾空间
+                freed = drop_source(f["path"], f["size"], args)
                 bar.update(sl, done=True)
                 bar.drop(sl)
-                return rel, True, note
+                return rel, True, note + (f"｜已删源 {freed/1048576:.0f} MB" if freed else "")
             finally:
                 give_back(sl)
 
@@ -371,7 +397,7 @@ def prewarm(files, args, out_root, enc, cache_path, cache):
         return
     todo = []
     for f in files:
-        rel, dst = _paths_of(f, out_root)
+        rel, dst = _paths_of(f, out_root, course)
         if rel in cache and cache[rel].get("cues"):
             continue
         if not os.path.exists(dst):
@@ -546,7 +572,7 @@ def main():
     say(f"识别      {'跳过（--no-asr）' if args.no_asr else f'本地 FunASR（{args.device}）'}")
     say(f"整理      {'跳过（--no-ai）' if args.no_ai else 'DeepSeek'}")
     say(f"飞书      {'写，一集一篇' if args.feishu else '跳过'}")
-    say(f"原视频    {'留着' if args.keep_video else '处理完就删'}")
+    say(f"原视频    {'留着' if args.keep_video else '每转完一个就删（省空间）'}")
 
     if not files:
         print()
@@ -583,6 +609,7 @@ def main():
         say(f"data.json 里已有 {len(_d.get('episodes') or [])} 集，"
             f"新的从第 {id_base + 1} 集开始编号", "▸")
 
+    course_name = os.path.basename(os.path.abspath(args.src))
     stats = {"ok": 0, "fail": 0, "skip": 0}
     t_all = time.time()
 
@@ -591,22 +618,23 @@ def main():
     cache = load_json(cache_path, {})
     prewarmed = False
     if args.jobs > 1 or args.asr_jobs > 1:
-        prewarm(files, args, out_root, enc, cache_path, cache)
+        prewarm(files, args, out_root, enc, cache_path, cache, course_name)
         cache = load_json(cache_path, {})
         prewarmed = True
 
     for i, f in enumerate(files, 1):
         rel = os.path.join(f["rel_dir"], f["name"]) if f["rel_dir"] else f["name"]
         stem = f["stem"]
-        dst = os.path.join(out_root, f["rel_dir"], stem + ".mp4") \
-            if f["rel_dir"] else os.path.join(out_root, stem + ".mp4")
+        dst = os.path.join(out_root, _course_dir(f, course_name), stem + ".mp4")
         os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
 
         print()
         print("  " + "─" * 62)
         say(f"[{i}/{len(files)}]  {rel}   {f['size']/(1024**2):.0f} MB", "★")
 
-        info = BC.probe_v(f["path"])
+        # 并发阶段可能已经把源文件删了，那就探测转好的 mp4 来拿时长
+        probe_at = f["path"] if os.path.exists(f["path"]) else dst
+        info = BC.probe_v(probe_at) if os.path.exists(probe_at) else {}
 
         # 同一个视频在两个盘各有一份：时长精确到 0.1 秒都一样，就当成重复
         _dur = round(info.get("duration", 0), 1)
@@ -645,6 +673,10 @@ def main():
                 continue
             os.replace(tmp, dst)
             say(f"{'换壳' if was_remux else '转码'}完成  {note}", "✓")
+            # 顺序模式下也一样，转完就删
+            _freed = drop_source(f["path"], f["size"], args)
+            if _freed:
+                say(f"源文件已删，腾出 {_freed/1048576:.0f} MB", "✓")
         rec["mp4"] = dst
         save_json(state_path, state)
 
@@ -725,13 +757,11 @@ def main():
             except Exception as e:
                 say(f"写 data.json 失败：{e}", "!")
 
-        # ── ⑥ 删原视频 ──
-        if not args.keep_video:
-            try:
-                os.remove(f["path"])
-                say(f"原视频已删，省下 {f['size']/(1024**2):.0f} MB", "✓")
-            except Exception as e:
-                say(f"原视频没删掉：{e}", "!")
+        # ── ⑥ 删原视频（并发/顺序阶段基本都删过了，这里只是兜底）──
+        if not args.keep_video and os.path.exists(f["path"]):
+            _freed = drop_source(f["path"], f["size"], args)
+            if _freed:
+                say(f"原视频已删，省下 {_freed/1048576:.0f} MB", "✓")
 
         if not args.keep_mp4 and (rec.get("feishu") or args.no_asr):
             # 已经上了飞书（或者根本没要文本），本地 mp4 也可以不要了
