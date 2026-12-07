@@ -296,7 +296,7 @@ def link_media_files(cid, out_dir, copy=False):
     return linked + copied
 
 
-def build_one(c, root=None, media=None, password=""):
+def build_one(c, root=None, media=None, password="", hls=None):
     """打一门课到 <root>/<id>/"""
     root = root or DIST
     out = os.path.join(root, c["id"])
@@ -309,6 +309,8 @@ def build_one(c, root=None, media=None, password=""):
         cmd += ["--media", media]
     if password:
         cmd += ["--password", password]
+    if hls:
+        cmd += ["--hls", hls]
     r = subprocess.run(cmd, cwd=HERE)
     if r.returncode == 0:
         n = copy_materials(c["id"], root)
@@ -332,6 +334,9 @@ def main():
     ap.add_argument("--password", default="",
                     help="把课程数据整块加密（写 data.enc，不再生成明文 data.json）。"
                          "填密码，或者写 env:变量名 从 keys.env 取")
+    ap.add_argument("--hls-url", default="",
+                    help="HLS 切片放在哪，例如 https://xuexi.bzfeicui.com/media/weike-hls"
+                         " —— 填了每集就多一个播放清单，播放器优先用它（能看不能存）")
     args = ap.parse_args()
 
     pw = args.password
@@ -367,10 +372,12 @@ def main():
     # 只打指定的课时，别把别的课的目录删了
     ok = True
     base = args.media_url.rstrip("/")
+    hls_base = args.hls_url.rstrip("/")
     for c in todo:
         ensure_glossary(c["id"])
         prefix = f"{base}/media/{c['id']}" if base else None
-        if not build_one(c, media=prefix, password=pw):
+        hls_prefix = f"{hls_base}/{c['id']}-hls" if hls_base else None
+        if not build_one(c, media=prefix, password=pw, hls=hls_prefix):
             ok = False
 
     # 根目录只放选择页和报表。以前单课程时代留下的

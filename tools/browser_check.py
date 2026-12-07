@@ -54,6 +54,10 @@ PROBE = r"""
       episodes: document.querySelectorAll('#epList li').length,
       noVideoHidden: nv ? nv.hidden : null,
       signed: src.indexOf('q-signature') >= 0,
+      isBlob: src.indexOf('blob:') === 0,
+      mse: !!window.MediaSource,
+      hlsLoaded: !!window.Hls,
+      hlsOk: !!(window.Hls && window.Hls.isSupported()),
       srcHead: src.slice(0, 46),
       cueRows: document.querySelectorAll('#subsList li').length,
       err: v && v.error ? v.error.code : 0,
@@ -62,6 +66,43 @@ PROBE = r"""
       rateOpts: Array.prototype.map.call(
         document.querySelectorAll('#rate option'), function (o) { return o.value; }
       ).join(','),
+      // —— 布局体检（手机上出问题全靠这几个数定位）——
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      docW: document.documentElement.scrollWidth,
+      appCls: (document.getElementById('app') || {}).className || '',
+      appCols: (function () {
+        var a = document.getElementById('app');
+        return a ? getComputedStyle(a).gridTemplateColumns : '';
+      })(),
+      appRows: (function () {
+        var a = document.getElementById('app');
+        return a ? getComputedStyle(a).gridTemplateRows : '';
+      })(),
+      stage: (function () {
+        var s = document.getElementById('stage');
+        if (!s) return null;
+        var r = s.getBoundingClientRect();
+        return [Math.round(r.left), Math.round(r.top),
+                Math.round(r.width), Math.round(r.height)].join('/');
+      })(),
+      panel: (function () {
+        var p = document.getElementById('panel');
+        if (!p) return null;
+        var r = p.getBoundingClientRect();
+        return [Math.round(r.left), Math.round(r.top),
+                Math.round(r.width), Math.round(r.height)].join('/');
+      })(),
+      barH: (function () {
+        var b = document.querySelector('#stage .video-bar');
+        return b ? Math.round(b.getBoundingClientRect().height) : -1;
+      })(),
+      subsClip: (function () {
+        var li = document.querySelector('#subsList li');
+        if (!li) return '';
+        var tx = li.querySelector('.tx') || li;
+        return tx.scrollWidth + '/' + tx.clientWidth;
+      })(),
       bodyHead: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 100),
       ms: Date.now() - t0
     };
@@ -172,6 +213,12 @@ def main():
     ap.add_argument("--password-env", default="")
     ap.add_argument("--wait", type=int, default=40, help="最多等多少秒（拿到结果会提前结束）")
     ap.add_argument("--keep", action="store_true", help="保留临时目录，方便排查")
+    ap.add_argument("--viewport", default="1400x900", help="视口，例如 390x844")
+    ap.add_argument("--iframe", default="", help="用 iframe 模拟窄屏，例如 390x844（无头窗口最小 500 宽）")
+    ap.add_argument("--mobile-ua", action="store_true", help="用 iPhone 的 UA")
+    ap.add_argument("--query", default="", help="给页面加的查询串，例如 ?diag=1")
+    ap.add_argument("--hold", type=int, default=0,
+                    help="拿到结果后再让浏览器多跑几秒（测 ?diag=1 自动上报时要给）")
     args = ap.parse_args()
 
     src = os.path.join(HERE, "dist", args.course)
@@ -226,14 +273,37 @@ def main():
 
     base = f"http://127.0.0.1:{port}"
     prof = os.path.join(tmp, "_prof")
-    chrome_proc = subprocess.Popen(
-        [chrome, "--headless=new", "--disable-gpu", "--no-first-run",
-         "--disable-web-security", "--autoplay-policy=no-user-gesture-required",
-         "--user-data-dir=" + prof, "--window-size=1400,900",
-         "--remote-debugging-port=" + str(pick_port()), base + "/"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    vw, vh = (args.viewport or "1400x900").lower().split("x")
+    chrome_args = [
+        chrome, "--headless=new", "--disable-gpu", "--no-first-run",
+        "--disable-web-security", "--autoplay-policy=no-user-gesture-required",
+        "--user-data-dir=" + prof,
+        f"--window-size={vw},{vh}",
+        "--force-device-scale-factor=1",
+        "--remote-debugging-port=" + str(pick_port()),
+    ]
+    if args.mobile_ua:
+        chrome_args.append(
+            "--user-agent=Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+    chrome_args.append(base + "/" + (args.query or ""))
+    if args.iframe:
+        # 无头 Chrome 的窗口最小 500 宽，量不到 iPhone 的 390。
+        # 用 iframe 套一层：里面的页面 innerWidth 就是 iframe 宽度，媒体查询按它算。
+        iw, ih = args.iframe.lower().split("x")
+        wrap = os.path.join(tmp, "wrap.html")
+        open(wrap, "w", encoding="utf-8").write(
+            "<!doctype html><meta charset=utf-8>"
+            "<style>html,body{margin:0;padding:0}</style>"
+            f'<iframe src="/index.html{args.query or ""}" style="width:{iw}px;height:{ih}px;'
+            'border:0;display:block"></iframe>')
+        chrome_args[-1] = base + "/wrap.html"
+    chrome_proc = subprocess.Popen(chrome_args, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
     try:
         DONE.wait(timeout=args.wait)
+        if args.hold:
+            time.sleep(args.hold)     # 让页面自己把诊断传上去
     finally:
         chrome_proc.terminate()
         try:

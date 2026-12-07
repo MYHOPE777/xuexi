@@ -55,6 +55,33 @@ function reply(statusCode, body) {
   };
 }
 
+// ── 防机器人 ──
+// 静态站没有 WAF，做不了 IP 限流；但脚本/爬虫的特征很好认：
+//   · UA 是 curl / python-requests / scrapy / headless 之类
+//   · 浏览器跨域 POST 一定带 Origin，而且得是我们自己的域名
+// 真浏览器 + 我们自己页面的组合能过，机器脚本过不去。
+const UA_BAD = /(curl|wget|python|aiohttp|httpx|requests|scrapy|go-http-client|okhttp|java\/|libwww|httpclient|headlesschrome|puppeteer|playwright|phantomjs|selenium|bot\b|spider|crawler|slurp|wget)/i;
+
+function lowerHeaders(h) {
+  const out = {};
+  for (const k of Object.keys(h || {})) out[String(k).toLowerCase()] = h[k];
+  return out;
+}
+
+function botReason(event) {
+  const h = lowerHeaders(event.headers);
+  const ua = String(h['user-agent'] || '');
+  const origin = String(h['origin'] || '');
+  // ① 连 UA 都没有 / UA 是脚本 → 拦
+  if (!ua) return 'no-ua';
+  if (UA_BAD.test(ua)) return 'ua';
+  // ② 带了一个"别人家"的 Origin → 拦（真浏览器不会这么做）
+  //    注意：没带 Origin 不拦。有些隐私设置和本地页面不发这个头，
+  //    拦掉会误伤真人；而机器人本来就能伪造，所以这一条只当加分项。
+  if (origin && ORIGIN && ORIGIN !== '*' && origin !== ORIGIN) return 'origin';
+  return '';
+}
+
 /** 只留需要的字段，别把无关的东西存进桶里 */
 function clean(d) {
   const hits = {};
@@ -96,7 +123,8 @@ function signOne(cos, key) {
 }
 
 async function handleSign(cos, body) {
-  const keys = Array.isArray(body.keys) ? body.keys.slice(0, 80) : [];
+  // HLS 一集有几百个分片，一次多签一些，省得来回好几趟
+  const keys = Array.isArray(body.keys) ? body.keys.slice(0, 600) : [];
   const urls = {};
   for (const raw of keys) {
     const key = String(raw || '').replace(/^\/+/, '');
@@ -119,6 +147,9 @@ exports.main_handler = async (event) => {
   const method = (event.httpMethod || '').toUpperCase();
   if (method === 'OPTIONS') return reply(204, {});
   if (method !== 'POST') return reply(405, { ok: false, error: 'only POST' });
+
+  const why = botReason(event);
+  if (why) return reply(403, { ok: false, error: 'blocked', why });
 
   let body;
   try {
@@ -144,6 +175,30 @@ exports.main_handler = async (event) => {
   if (body.action === 'sign') {
     try {
       return await handleSign(cos, body);
+    } catch (e) {
+      return reply(500, { ok: false, error: String((e && e.message) || e).slice(0, 200) });
+    }
+  }
+
+  // ② 手机端布局诊断：把页面量到的东西存一份（?diag=1 才会发）
+  if (body.action === 'diag') {
+    const dsid = String(body.sid || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'anon';
+    const dkey = `study-logs/diag/${Date.now()}-${dsid}.json`;
+    const payload = { at: new Date().toISOString() };
+    for (const k of Object.keys(body)) {
+      if (k === 'action' || k === 'sid') continue;
+      payload[k] = typeof body[k] === 'string'
+        ? String(body[k]).slice(0, 400) : body[k];
+    }
+    try {
+      await new Promise((resolve, reject) => {
+        cos.putObject({
+          Bucket: BUCKET, Region: REGION, Key: dkey,
+          Body: JSON.stringify(payload),
+          ContentType: 'application/json',
+        }, (err, d) => (err ? reject(err) : resolve(d)));
+      });
+      return reply(200, { ok: true, key: dkey });
     } catch (e) {
       return reply(500, { ok: false, error: String((e && e.message) || e).slice(0, 200) });
     }

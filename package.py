@@ -145,6 +145,28 @@ def link_media(data, prefix):
     return n
 
 
+def link_hls(data, prefix):
+    """给每集补一个 HLS 播放清单地址（切片目录 index.m3u8）。
+
+    HLS 是"能看不能存"的关键：一个 mp4 右键就能另存，
+    切成几百片之后浏览器里根本没有"另存为"这个选项了。
+
+    注意：这一步要在 link_media 之后跑，那时 videoWeb 里已经是
+    URL 编码过的文件名 —— 所以得先解码再编，否则会变成 %2520 这种二次编码。
+    """
+    from urllib.parse import quote, unquote
+    pre = prefix.rstrip("/")
+    n = 0
+    for e in data.get("episodes", []):
+        e.pop("hls", None)
+        b = _basename(e.get("videoWeb") or e.get("audio"))
+        if b and not data.get("audioOnly"):
+            stem = unquote(b).rsplit(".", 1)[0]
+            e["hls"] = f"{pre}/{quote(stem)}/index.m3u8"
+            n += 1
+    return n
+
+
 def encrypt_data(obj, password):
     """用密码把课程数据加密。浏览器端用相同参数解密。
 
@@ -270,6 +292,9 @@ def main():
     ap.add_argument("--media", default="",
                     help="视频放在站内这个子目录（例如 media）——给 NAS / 自建服务器用，"
                          "不留地址的话浏览器只能靠学员选文件夹")
+    ap.add_argument("--hls", default="",
+                    help="HLS 切片目录前缀，例如 https://站点/media/weike-hls"
+                         " —— 填了每集就多一个播放清单地址，播放器会优先用它")
     args = ap.parse_args()
 
     # --gate：顺手把 gate.json 生成出来，省得再跑一次 setpass.py
@@ -348,6 +373,9 @@ def main():
                 # 默认把服务器视频地址去掉，强制走本地文件
                 n = strip_video(data)
                 say(f"已移除 {n} 个服务器视频地址（改为选本地文件）", "▸")
+            if args.hls:
+                nh = link_hls(data, args.hls)
+                say(f"已给 {nh} 集加上 HLS 播放清单", "▸")
             if args.password:
                 # 加密：不写明文 data.json，只写 data.enc
                 blob = encrypt_data(data, args.password)

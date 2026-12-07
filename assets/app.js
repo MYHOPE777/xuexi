@@ -932,6 +932,27 @@ async function mediaUrl(raw) {
   }
 }
 
+/* ---------------- 只给播放，不给"另存为" ----------------
+   说清楚：网页没法真的禁止下载（录屏挡不住）。
+   但下面这些能挡住最常见的几种：右键另存、拖拽出去、
+   Chrome 播放器菜单里的下载、图片长按存图。
+   真正的"流式不可存"要靠 HLS 切片，那是下一步。 */
+(function hardenVideo() {
+  const v = el.video;
+  if (!v) return;
+  v.setAttribute('controlsList', 'nodownload noremoteplayback');
+  v.setAttribute('disablePictureInPicture', '');
+  v.draggable = false;
+  v.addEventListener('contextmenu', e => e.preventDefault());
+  v.addEventListener('dragstart', e => e.preventDefault());
+  // 手机上长按视频弹系统菜单
+  document.addEventListener('contextmenu', e => {
+    if (e.target && (e.target.id === 'video' || e.target.tagName === 'VIDEO')) {
+      e.preventDefault();
+    }
+  });
+})();
+
 async function loadVideo(e) {
   releaseLocal();             // 换集就清掉指针
   S.srcQueue = [];
@@ -979,10 +1000,87 @@ async function loadVideo(e) {
     return;
   }
 
+  // 有 HLS 切片就优先用它：一个 mp4 右键就能另存，
+  // 切成几百片之后浏览器里根本没有"另存为"这个选项。
+  if (e.hls) {
+    try {
+      const src = await hlsSource(e);
+      if (src) {
+        destroyHls();
+        S.hlsSrc = src;
+        S.srcQueue = [src];
+        // 兜底：HLS 万一放不出来，队列里还有原来的 mp4 可以接上
+        if (e.videoWeb) S.srcQueue.push(await mediaUrl(e.videoWeb));
+        S.hadSource = true;
+        playNextSource();
+        return;
+      }
+    } catch (err) {
+      console.warn('[HLS] 用不了，退回 mp4：', err && err.message ? err.message : err);
+    }
+  }
+
   if (e.videoWeb) S.srcQueue.push(await mediaUrl(e.videoWeb));
   if (e.video) S.srcQueue.push(e.video);
   S.hadSource = S.srcQueue.length > 0;
   playNextSource();
+}
+
+/* ---------------- HLS：把播放清单里的分片逐个签名 ---------------- */
+let hlsInst = null;
+
+function destroyHls() {
+  if (hlsInst) {
+    try { hlsInst.destroy(); } catch {}
+    hlsInst = null;
+  }
+  S.hlsSrc = '';
+}
+
+/** 把 m3u8 里的分片地址换成带签名的绝对地址，返回一个 blob 地址 */
+async function hlsSource(ep) {
+  if (!ep || !ep.hls) return '';
+  const Hls = window.Hls;
+  if (!Hls || !Hls.isSupported()) return '';
+  const plUrl = ep.hls;
+  const signed = await mediaUrl(plUrl);
+  if (!signed) return '';
+  const r = await fetch(signed);
+  if (!r.ok) throw new Error('播放清单 ' + r.status);
+  const text = await r.text();
+  const base = plUrl.slice(0, plUrl.lastIndexOf('/') + 1);
+
+  // 收集清单里所有分片（含 init），批量签名
+  const names = [];
+  const lines = text.split(/\r?\n/);
+  for (const ln of lines) {
+    const m = ln.match(/URI="([^"]+)"/);
+    if (m && !/^https?:/i.test(m[1])) names.push(m[1]);
+    else if (ln && !ln.startsWith('#') && !/^https?:/i.test(ln)) names.push(ln.trim());
+  }
+  const uniq = [...new Set(names)];
+  if (!uniq.length) throw new Error('清单里没有分片');
+
+  const keys = uniq.map(n => mediaKey(base + n)).filter(Boolean);
+  for (let i = 0; i < keys.length; i += 400) {
+    await signKeys(keys.slice(i, i + 400));
+  }
+
+  const abs = (n) => {
+    const k = mediaKey(base + n);
+    const hit = k ? SIGN_CACHE.get(k) : null;
+    return hit ? hit.url : base + n;
+  };
+  const outText = lines.map(ln => {
+    if (ln.startsWith('#EXT-X-MAP:')) {
+      return ln.replace(/URI="([^"]+)"/, (s, n) => 'URI="' + abs(n) + '"');
+    }
+    if (ln && !ln.startsWith('#')) return abs(ln.trim());
+    return ln;
+  }).join('\n');
+
+  return URL.createObjectURL(
+    new Blob([outText], { type: 'application/vnd.apple.mpegurl' }));
 }
 
 /* ---------------- 网盘下载按钮 ---------------- */
@@ -1038,6 +1136,28 @@ function playNextSource() {
   }
   el.noVideo.hidden = true;
   el.video.style.display = '';
+
+  // HLS：不能直接把 blob 地址塞给 src（Chrome 不认），要交给 hls.js 用 MSE 播
+  if (S.hlsSrc && src === S.hlsSrc && window.Hls) {
+    destroyHls();
+    try {
+      hlsInst = new window.Hls({ enableWorker: false, lowLatencyMode: false });
+      hlsInst.on(window.Hls.Events.ERROR, (ev, data) => {
+        if (!data || !data.fatal) return;
+        console.warn('[HLS] 播放出错：', data.type, data.details);
+        destroyHls();
+        playNextSource();          // 退回队列里的下一个（通常是 mp4）
+      });
+      hlsInst.loadSource(src);
+      hlsInst.attachMedia(el.video);
+      el.video.playbackRate = +el.rate.value || 1;
+      return;
+    } catch (err) {
+      console.warn('[HLS] 初始化失败，退回 mp4：', err && err.message ? err.message : err);
+      destroyHls();
+    }
+  }
+
   el.video.src = src;
   el.video.load();
   el.video.playbackRate = +el.rate.value || 1;
@@ -1747,8 +1867,8 @@ function renderCards() {
   box.style.cssText = [
     'position:fixed', 'left:8px', 'bottom:8px', 'z-index:9999',
     'background:rgba(8,12,20,.92)', 'color:#9fe8b0', 'border:1px solid #2b3a52',
-    'border-radius:8px', 'padding:8px 10px', 'font:11.5px/1.7 ui-monospace,monospace',
-    'white-space:pre', 'pointer-events:none', 'max-width:270px',
+    'border-radius:8px', 'padding:8px 10px', 'font:11px/1.7 ui-monospace,monospace',
+    'white-space:pre', 'pointer-events:none', 'max-width:94vw',
   ].join(';');
   document.body.appendChild(box);
 
@@ -1779,19 +1899,82 @@ function renderCards() {
   }
   requestAnimationFrame(tick);
 
+  function layoutSnap() {
+    const de = document.documentElement;
+    const app = document.getElementById('app');
+    const st = document.getElementById('stage');
+    const pn = document.getElementById('panel');
+    const bar = document.querySelector('#stage .video-bar');
+    const li = document.querySelector('#subsList li');
+    const tx = li ? (li.querySelector('.tx') || li) : null;
+    const r = (el) => {
+      if (!el) return '-';
+      const b = el.getBoundingClientRect();
+      return [Math.round(b.left), Math.round(b.top),
+              Math.round(b.width), Math.round(b.height)].join(',');
+    };
+    return {
+      vw: window.innerWidth, vh: window.innerHeight,
+      docW: de.scrollWidth, docH: de.scrollHeight,
+      appCls: app ? app.className : '',
+      cols: app ? getComputedStyle(app).gridTemplateColumns : '',
+      rows: app ? getComputedStyle(app).gridTemplateRows : '',
+      stage: r(st), panel: r(pn),
+      barH: bar ? Math.round(bar.getBoundingClientRect().height) : -1,
+      subs: tx ? (tx.scrollWidth + '/' + tx.clientWidth) : '',
+    };
+  }
+
+  let reported = false;
+  function report() {
+    if (reported) return;
+    const base = signBase();
+    if (!base) return;
+    reported = true;
+    const snap = layoutSnap();
+    let sid = '';
+    try {
+      sid = localStorage.getItem('cp.sid') || '';
+      if (!sid) {
+        sid = 'd' + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem('cp.sid', sid);
+      }
+    } catch {}
+    const body = {
+      action: 'diag', sid: sid || 'd000',
+      course: S.data ? S.data.course : '', ep: S.ep,
+      ua: navigator.userAgent, dpr: window.devicePixelRatio || 1,
+      ...snap,
+    };
+    fetch(base, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(() => {});
+  }
+
   setInterval(() => {
     const nodes = document.getElementsByTagName('*').length;
     const m = performance.memory;
     const heap = m ? Math.round(m.usedJSHeapSize / 1048576) : '?';
     const cues = (S.cueNodes || []).length;
     const ltLast = lt.slice(-1)[0] ?? 0;
+    const L = layoutSnap();
     box.textContent =
       `帧率   ${fps} fps      掉帧 ${slowPerSec}/秒   最慢 ${worstMs}ms\n`
       + `节点   ${nodes.toLocaleString()}     字幕节点 ${cues.toLocaleString()}\n`
       + `JS堆   ${heap} MB       最近长任务 ${ltLast}ms\n`
       + `标签   ${S.tab || '-'}   本集 ${S.ep + 1}/${S.data ? S.data.episodes.length : 0} 集\n`
+      + `视口   ${L.vw}×${L.vh}    文档 ${L.docW}×${L.docH}${L.docW > L.vw ? '  ← 横向溢出' : ''}\n`
+      + `布局   ${L.appCls || '普通'}  cols ${L.cols}\n`
+      + `       rows ${L.rows}\n`
+      + `播放区 ${L.stage}   条高 ${L.barH}\n`
+      + `字幕   ${L.subs || '-'}（宽/可见宽）\n`
       + `── 有问题把这个截图发我`;
   }, 1000);
+
+  // 打开 5 秒后自动上传一次，省得靠截图
+  setTimeout(report, 5000);
 })();
 
 /* ---------------- 课件 ---------------- */

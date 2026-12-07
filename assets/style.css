@@ -991,6 +991,26 @@ body.mat-open{ overflow: hidden; }
 .mats-more:hover{ background: #161f2e; border-color: #3b4d6b; }
 
 
+/* 手机端隐藏「导入本地视频」这类入口 —— 视频都在云上了，用不上；
+   PC 上留着，方便对照原件、检查课程状态。 */
+.only-wide{ }
+@media (max-width: 900px){
+  .only-wide{ display: none !important; }
+  /* 音频课播放条：无论浏览器怎么算高度，都保证它占住一条，
+     免得 iOS 上整条塌成 0 高度、看着像"没有播放界面" */
+  #app.audio-course #stage{ min-height: 46px; }
+}
+
+/* 只给看不给存：长按别弹「存储图片 / 拷贝」菜单，也别让图片被拖出去 */
+.mat-cell img,
+#matView img,
+#audioFace{
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
 /* 字幕窗口的「还有更多」提示条 */
 #subsList li.win-more{
   list-style: none; text-align: center; font-size: 12px;

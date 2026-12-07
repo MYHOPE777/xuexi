@@ -53,7 +53,7 @@
     </div>
     <ul id="epList"></ul>
     <div class="side-foot">
-      <button id="btnRestore" title="接着用上次选过的视频文件夹，不用再翻一遍" hidden>📂 恢复本地视频</button>
+      <button id="btnRestore" class="only-wide" title="接着用上次选过的视频文件夹，不用再翻一遍" hidden>📂 恢复本地视频</button>
       <button id="btnStudyLog" title="导出你查过哪些术语，交给助教做统计">📊 导出学习记录</button>
       <button id="btnLockOut" title="忘掉这台设备上记住的密码，下次要重新输">🔒 退出登录</button>
       <a id="btnSwitchCourse2" href="../" class="side-link"
@@ -65,7 +65,9 @@
   <!-- ============ 中：播放器 ============ -->
   <section id="stage">
     <div class="video-wrap">
-      <video id="video" controls preload="metadata" playsinline webkit-playsinline></video>
+      <video id="video" controls preload="metadata" playsinline webkit-playsinline
+             controlslist="nodownload noremoteplayback" disablepictureinpicture
+             draggable="false"></video>
       <!-- 纯音频课：视频区换成这个，别显示一块黑屏 -->
       <div id="audioFace" class="audio-face" hidden>
         <div class="af-icon">🎧</div>
@@ -77,12 +79,12 @@
         <p id="nvTitle">这一集还没有可播放的视频</p>
         <p class="nv-hint" id="nvHint">跑一次 <code>python build.py</code> 生成</p>
         <!-- 上次选过的文件夹还在：一点就接上，不用再翻文件夹 -->
-        <div id="nvRestore" class="nv-restore" hidden>
+        <div id="nvRestore" class="nv-restore only-wide" hidden>
           <div class="nv-restore-name">上次用的文件夹：<b id="nvDirName">—</b></div>
           <button id="btnRestore2" class="nv-pick nv-primary">📂 继续用这个文件夹</button>
         </div>
-        <button id="btnPickLocal2" class="nv-pick">📁 选择本地视频</button>
-        <button id="btnPickFolder2" class="nv-pick nv-folder">📂 选择整个文件夹</button>
+        <button id="btnPickLocal2" class="nv-pick only-wide">📁 选择本地视频</button>
+        <button id="btnPickFolder2" class="nv-pick nv-folder only-wide">📂 选择整个文件夹</button>
         <a id="btnDownload" class="nv-pick nv-dl" target="_blank" rel="noopener noreferrer" hidden>⬇ 从网盘下载本集</a>
       </div>
     </div>
@@ -108,8 +110,8 @@
         <option value="2">2.0x</option>
         <option value="2.5">2.5x</option>
       </select>
-      <button id="btnPickLocal" class="icon-btn" title="选视频（可多选）">📁</button>
-      <button id="btnPickFolder" class="icon-btn" title="选整个文件夹">📂</button>
+      <button id="btnPickLocal" class="icon-btn only-wide" title="选视频（可多选）">📁</button>
+      <button id="btnPickFolder" class="icon-btn only-wide" title="选整个文件夹">📂</button>
       <a id="btnDownload2" class="icon-btn dl-btn" target="_blank" rel="noopener noreferrer" title="从网盘下载本集" hidden>⬇</a>
       <input type="range" id="foldSeek" class="fold-seek" min="0" max="1000"
              value="0" step="1" title="拖动跳转">
@@ -168,6 +170,7 @@
 </div>
 
 <script src="assets/lock.js"></script>
+<script src="assets/hls.light.min.js"></script>
 <script src="assets/glossary.js"></script>
   <script src="assets/app.js"></script>
 <script>

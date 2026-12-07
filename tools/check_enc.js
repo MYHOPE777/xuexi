@@ -49,5 +49,8 @@ console.log('  课程      :', data.course);
 console.log('  集数      :', (data.episodes || []).length);
 console.log('  videoMode :', data.videoMode);
 console.log('  第一集    :', (data.episodes || [])[0] && data.episodes[0].title);
+const e0 = (data.episodes || [])[0] || {};
+console.log('  videoWeb  :', e0.videoWeb || '(无)');
+console.log('  hls       :', e0.hls || '(无)');
 console.log('  明文字节  :', Buffer.byteLength(text, 'utf8'));
 console.log('  密文字节  :', ct.length);

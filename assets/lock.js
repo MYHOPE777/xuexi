@@ -99,6 +99,11 @@
 #cpLock .lock-remember input{
   width:14px; height:14px; margin:0; accent-color:#444CFF; cursor:pointer;
 }
+/* 蜜罐：真人看不见，脚本会傻乎乎地填 */
+#cpLock .lock-trap{
+  position:absolute; left:-9999px; width:1px; height:1px;
+  overflow:hidden; opacity:0;
+}
 #cpLock .lock-err{
   min-height:17px; margin:9px 0 4px; font-size:12px; color:#ff7b72;
 }
@@ -174,6 +179,9 @@
           '    <input id="cpLockRemember" type="checkbox" checked>' +
           '    <span>在这台设备上记住 ' + PW_DAYS + ' 天</span>' +
           '  </label>' +
+          '  <div class="lock-trap" aria-hidden="true">' +
+          '    <input id="cpLockTrap" type="text" tabindex="-1" autocomplete="off">' +
+          '  </div>' +
           '  <div class="lock-err" id="cpLockErr"></div>' +
           '  <button id="cpLockBtn">进入</button>' +
           '</div>';
@@ -183,13 +191,26 @@
         const btn = box.querySelector('#cpLockBtn');
         const err = box.querySelector('#cpLockErr');
         const rem = box.querySelector('#cpLockRemember');
+        const trap = box.querySelector('#cpLockTrap');
         if (rem) {
           rem.addEventListener('change', () => { rememberMe = !!rem.checked; });
         }
+        box.__trap = trap;
 
         const submit = () => {
           const v = input.value.trim();
           if (!v) { err.textContent = '请输入密码'; return; }
+          // 蜜罐被填了 → 脚本；填得太快（<700ms）→ 也是脚本
+          if (trap && trap.value) {
+            trap.value = '';
+            err.textContent = '验证没通过，请再试一次';
+            return;
+          }
+          if (box.__t0 && Date.now() - box.__t0 < 700) {
+            err.textContent = '验证没通过，请再试一次';
+            box.__t0 = Date.now();
+            return;
+          }
           err.textContent = '';
           btn.disabled = true;
           btn.textContent = '验证中…';
@@ -208,6 +229,7 @@
       }
 
       box.hidden = false;
+      box.__t0 = Date.now();          // 记下出现的时间，判断"填得太快"
       box.__resolve = resolve;
       box.__input.value = '';
       box.__btn.disabled = false;

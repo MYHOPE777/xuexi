@@ -19,6 +19,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -36,8 +37,16 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126 Sa
 
 
 def req(url, method="GET", data=None, headers=None, timeout=25):
-    """发一个请求，返回 (状态码, 头字典, 正文 bytes)。4xx/5xx 也当正常返回。"""
-    h = {"User-Agent": UA}
+    """发一个请求，返回 (状态码, 头字典, 正文 bytes)。4xx/5xx 也当正常返回。
+
+    云函数现在会挡"没有来源的脚本"，所以这里补上 Origin / Referer，
+    模拟真浏览器 —— 否则自己的工具也过不去。
+    """
+    h = {
+        "User-Agent": UA,
+        "Origin": SITE,
+        "Referer": SITE + "/weike/",
+    }
     if headers:
         h.update(headers)
     r = urllib.request.Request(url, data=data, headers=h, method=method)
@@ -138,6 +147,25 @@ def cmd_media(args):
     print(f"  结果：不带签名被拦且带签名能取 {ok}/{len(keys)}，异常 {bad}")
 
 
+def cmd_diag(args):
+    """手动打一次诊断上报，确认云端接口通不通。"""
+    base = signer_url()
+    if not base:
+        sys.exit("  keys.env 里没有 STUDY_LOG_URL")
+    payload = {
+        "action": "diag", "sid": "dtest" + str(int(time.time() % 100000)),
+        "course": "netcheck", "ep": 0, "ua": "python-netcheck",
+        "dpr": 1, "vw": 390, "vh": 844, "docW": 390, "docH": 1400,
+        "appCls": "audio-course", "cols": "390px", "rows": "700px 50px",
+        "stage": "0,700,390,50", "barH": 50, "subs": "317/317",
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    code, h, raw = req(base, "POST", body,
+                       {"Content-Type": "application/json; charset=utf-8"})
+    print(f"  状态 {code}")
+    print(f"  返回 {raw[:300].decode('utf-8', 'replace')}")
+
+
 def main():
     ap = argparse.ArgumentParser(description="网络检查")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -159,6 +187,9 @@ def main():
     p4 = sub.add_parser("media")
     p4.add_argument("course")
     p4.set_defaults(fn=cmd_media)
+
+    p5 = sub.add_parser("diag")
+    p5.set_defaults(fn=cmd_diag)
 
     args = ap.parse_args()
     args.fn(args)
