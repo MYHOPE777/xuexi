@@ -317,6 +317,9 @@ def main():
                          "视频填站内相对地址，并把媒体文件链接进 <课>/media/")
     ap.add_argument("--copy-media", action="store_true",
                     help="配合 --nas：跨盘不能硬链接时，改成真复制（几十 GB，慢）")
+    ap.add_argument("--media-url", default="",
+                    help="视频/音频放云上时填站点地址，例如 https://xuexi.bzfeicui.com"
+                         " —— 会把每集地址改成 <这个>/media/<课程>/文件名")
     args = ap.parse_args()
 
     courses = scan()
@@ -346,9 +349,11 @@ def main():
     os.makedirs(DIST, exist_ok=True)
     # 只打指定的课时，别把别的课的目录删了
     ok = True
+    base = args.media_url.rstrip("/")
     for c in todo:
         ensure_glossary(c["id"])
-        if not build_one(c):
+        prefix = f"{base}/media/{c['id']}" if base else None
+        if not build_one(c, media=prefix):
             ok = False
 
     # 根目录只放选择页和报表。以前单课程时代留下的
