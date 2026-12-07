@@ -972,3 +972,13 @@ body.mat-open{ overflow: hidden; }
 }
 .mats-more:hover{ background: #161f2e; border-color: #3b4d6b; }
 
+
+/* 字幕窗口的「还有更多」提示条 */
+#subsList li.win-more{
+  list-style: none; text-align: center; font-size: 12px;
+  color: #8ab4ff; background: #111823; cursor: pointer;
+  padding: 9px 8px; margin: 6px 0; border-radius: 8px;
+  border: 1px dashed #2b3a52; user-select: none;
+}
+#subsList li.win-more:hover{ background: #161f2e; border-color: #3b4d6b; }
+

@@ -1048,6 +1048,8 @@ async function bootExtras() {
 }
 
 
+let WIN_BACK = 120, WIN_FWD = 260;   // 当前位置前后各渲染多少句
+
 function renderSubs() {
   const q = el.subsSearch.value.trim();
   const list = el.subsList;
@@ -1060,10 +1062,26 @@ function renderSubs() {
   }
 
   const ql = q.toLowerCase();
-  S.cues.forEach((c, idx) => {
+
+  // ── 只画「附近这一截」字幕 ──
+  // 扫地僧那门一集 5746 句。全画出来的话字幕区九千多个节点，
+  // 每一帧的绘制、命中测试、样式重算都在九千个节点上做 —— 越用越卡。
+  // 这里只渲染当前位置前后几百句，跟着播放往前走时再滚动窗口。
+  let from = 0, to = S.cues.length;
+  if (!q) {
+    const cur = S.cueIdx >= 0 ? S.cueIdx : 0;
+    from = Math.max(0, cur - WIN_BACK);
+    to = Math.min(S.cues.length, cur + WIN_FWD);
+  } else {
+    from = 0; to = S.cues.length;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (let idx = from; idx < to; idx++) {
+    const c = S.cues[idx];
     const text = c.text || '';
     const hit = q && text.toLowerCase().includes(ql);
-    if (q && !hit) return;
+    if (q && !hit) continue;
 
     const li = document.createElement('li');
     li.dataset.i = idx;
@@ -1082,8 +1100,34 @@ function renderSubs() {
       seek(c.s + 0.01);
       if (el.video.paused) el.video.play().catch(() => {});
     };
-    list.appendChild(li);
-  });
+    frag.appendChild(li);
+  }
+
+  // 前后还有就放个提示条，点一下把窗口拉大
+  if (!q && from > 0) {
+    const top = document.createElement('li');
+    top.className = 'win-more';
+    top.textContent = `↑ 前面还有 ${from} 句，点这里往前看`;
+    top.onclick = () => {
+      S.cueWinBack = Math.min(S.cueWinBack + 400, 6000);
+      renderSubs();
+    };
+    frag.insertBefore(top, frag.firstChild);
+  }
+  if (!q && to < S.cues.length) {
+    const bot = document.createElement('li');
+    bot.className = 'win-more';
+    bot.textContent = `↓ 后面还有 ${S.cues.length - to} 句，点这里往后看`;
+    bot.onclick = () => {
+      S.cueWinFwd = Math.min(S.cueWinFwd + 400, 6000);
+      renderSubs();
+    };
+    frag.appendChild(bot);
+  }
+
+  list.appendChild(frag);
+  S.winFrom = from;
+  S.winTo = to;
 
   if (q && !list.children.length) {
     list.innerHTML = `<div class="empty">没找到 “${esc(q)}”</div>`;
@@ -1091,8 +1135,24 @@ function renderSubs() {
   // 缓存节点引用。扫地僧那门一集 5700 句，字幕区九千多个节点，
   // 原来每次 timeupdate 都在里面 querySelector 三次 + 一次强制布局，
   // 一秒好几遍 —— 鼠标发卡就是这么来的。
-  S.cueNodes = q ? [] : Array.from(list.children);
+  // cueNodes 的下标是「绝对句序号 - winFrom」
+  S.cueNodes = q ? [] : Array.from(list.children)
+    .filter(li => !li.classList.contains('win-more'));
   S.curNode = null;
+  // 把每行的位置和高度量一次存起来。
+  // 不这么做的话，跟随滚动每一拍都要读一次 offsetTop，
+  // 读 offsetTop 会强制浏览器立刻把所有布局算完 —— 九千个节点，
+  // 一秒好几遍，这才是持续发卡的根源（长任务看不出来，因为每次都不到 50ms）。
+  S.cueTops = null;
+  S.cueHeights = null;
+  if (S.cueNodes.length && S.cues.length) {
+    S.cueTops = new Array(S.cueNodes.length);
+    S.cueHeights = new Array(S.cueNodes.length);
+    for (let i = 0; i < S.cueNodes.length; i++) {
+      S.cueTops[i] = S.cueNodes[i].offsetTop;
+      S.cueHeights[i] = S.cueNodes[i].offsetHeight;
+    }
+  }
   if (S.cueIdx >= 0) scrollToCue(S.cueIdx, true);
 }
 
@@ -1114,11 +1174,16 @@ function indexAt(t) {
 
 function scrollToCue(idx, force = false) {
   if (!force && !el.follow.checked) return;
-  const node = (S.cueNodes && S.cueNodes[idx]) ||
+  const local = idx - (S.winFrom || 0);
+  const node = (S.cueNodes && S.cueNodes[local]) ||
     el.subsList.querySelector(`li[data-i="${idx}"]`);
   if (!node) return;
   const box = el.subsList;
-  const nb = node.offsetTop, nh = node.offsetHeight;
+  // 位置优先用缓存，实在没有才现量
+  const nb = (S.cueTops && S.cueTops[local] != null)
+    ? S.cueTops[local] : node.offsetTop;
+  const nh = (S.cueHeights && S.cueHeights[local] != null)
+    ? S.cueHeights[local] : node.offsetHeight;
   const top = box.scrollTop, h = box.clientHeight;
   if (force || nb < top + 10 || nb + nh > top + h - 10) {
     box.scrollTop = nb - h * 0.38;
@@ -1126,6 +1191,17 @@ function scrollToCue(idx, force = false) {
 }
 
 el.subsSearch.oninput = () => renderSubs();
+
+// 窗口宽度变了，文字换行就变了，缓存的位置全作废
+let _rzTimer = null;
+window.addEventListener('resize', () => {
+  if (_rzTimer) clearTimeout(_rzTimer);
+  _rzTimer = setTimeout(() => {
+    S.cueTops = null;
+    S.cueHeights = null;
+    renderSubs();
+  }, 400);
+});
 
 function onTime() {
   if (!S.cues.length) return;
@@ -1136,7 +1212,17 @@ function onTime() {
   if (S.curNode) S.curNode.classList.remove('cur');
   S.cueIdx = idx;
   if (idx >= 0) {
-    const node = S.cueNodes && S.cueNodes[idx];
+    // 走出窗口了就重画一截（留余量，别每句都重画）
+    const local = idx - (S.winFrom || 0);
+    if (!S.cueNodes || !S.cueNodes[local]
+        || idx < (S.winFrom || 0) + 10
+        || idx > (S.winTo || 0) - 40) {
+      if (!el.subsSearch.value.trim()) {
+        renderSubs(true);
+        return;
+      }
+    }
+    const node = S.cueNodes && S.cueNodes[local];
     if (node) {
       node.classList.add('cur');
       S.curNode = node;
@@ -1481,6 +1567,65 @@ function renderCards() {
   // 拖动时别被 timeupdate 抢回去
   sk.addEventListener('pointerdown', () => { dragging = true; });
   sk.addEventListener('pointerup', () => { dragging = false; });
+})();
+
+
+/* ---------------- 诊断面板：网址后面加 ?diag=1 ---------------- */
+// 用来在现场看真实数字：帧率、节点数、内存、长任务。
+// 单位自己心里有数：60fps = 每帧 16.7ms，超过 32ms 就是掉帧。
+(function initDiag() {
+  if (!/[?&]diag=1/.test(location.search)) return;
+
+  const box = document.createElement('div');
+  box.id = 'diagBox';
+  box.style.cssText = [
+    'position:fixed', 'left:8px', 'bottom:8px', 'z-index:9999',
+    'background:rgba(8,12,20,.92)', 'color:#9fe8b0', 'border:1px solid #2b3a52',
+    'border-radius:8px', 'padding:8px 10px', 'font:11.5px/1.7 ui-monospace,monospace',
+    'white-space:pre', 'pointer-events:none', 'max-width:270px',
+  ].join(';');
+  document.body.appendChild(box);
+
+  const lt = [];
+  try {
+    new PerformanceObserver(l => {
+      for (const e of l.getEntries()) lt.push(Math.round(e.duration));
+    }).observe({ entryTypes: ['longtask'] });
+  } catch {}
+
+  // 每秒统计一次帧间隔
+  let frames = 0, slow = 0, worst = 0, last = performance.now(), t0 = last;
+  let fps = 0, slowPerSec = 0, worstMs = 0;
+
+  function tick(now) {
+    const d = now - last;
+    last = now;
+    frames++;
+    if (d > 32) slow++;
+    if (d > worst) worst = d;
+    if (now - t0 >= 1000) {
+      fps = Math.round(frames * 1000 / (now - t0));
+      slowPerSec = slow;
+      worstMs = Math.round(worst);
+      frames = 0; slow = 0; worst = 0; t0 = now;
+    }
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  setInterval(() => {
+    const nodes = document.getElementsByTagName('*').length;
+    const m = performance.memory;
+    const heap = m ? Math.round(m.usedJSHeapSize / 1048576) : '?';
+    const cues = (S.cueNodes || []).length;
+    const ltLast = lt.slice(-1)[0] ?? 0;
+    box.textContent =
+      `帧率   ${fps} fps      掉帧 ${slowPerSec}/秒   最慢 ${worstMs}ms\n`
+      + `节点   ${nodes.toLocaleString()}     字幕节点 ${cues.toLocaleString()}\n`
+      + `JS堆   ${heap} MB       最近长任务 ${ltLast}ms\n`
+      + `标签   ${S.tab || '-'}   本集 ${S.ep + 1}/${S.data ? S.data.episodes.length : 0} 集\n`
+      + `── 有问题把这个截图发我`;
+  }, 1000);
 })();
 
 /* ---------------- 课件 ---------------- */
