@@ -876,3 +876,90 @@ body.mat-open{ overflow: hidden; }
 }
 /* 展开画面时视频区本来就不高，别让封面把播放条挤走 */
 #app.audio-mode .video-wrap{ position: relative; }
+
+/* ============================================================
+   纯音频课：没有视频区
+   ------------------------------------------------------------
+   视频已经删了，留半屏放个耳机图标纯属浪费。
+   这里把整个视频列去掉，只留一条细播放条，字幕/总结占满。
+   ============================================================ */
+/* 视频元素本身还得在 DOM 里才能出声，但不用占位 */
+#app.audio-course .video-wrap{
+  position: absolute; width: 0; height: 0;
+  overflow: hidden; opacity: 0; pointer-events: none;
+}
+#app.audio-course .audio-face{ display: none !important; }
+/* 音频是从服务器来的，用不着「选本地视频」，按钮去掉给进度条腾位置 */
+#app.audio-course #btnPickLocal,
+#app.audio-course #btnPickFolder,
+#app.audio-course #btnDownload2{ display: none !important; }
+/* 播放条标题前标个耳机，一眼知道这是音频 */
+#app.audio-course .bar-title::before{ content: '🎧 '; }
+
+/* 音频课的播放条：跟着面板走，不再悬浮 */
+#app.audio-course .fold-seek{ display: block; }
+#app.audio-course .fold-time{ display: inline-block; }
+
+@media (min-width: 901px){
+  /* 两列：侧边栏 + 面板，中间那列直接不要 */
+  #app.audio-course{
+    grid-template-columns: 250px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  /* 明确指定每一块在哪一格，否则浏览器会把侧边栏自动摆到第二列去 */
+  #app.audio-course #sidebar{
+    grid-column: 1;
+    grid-row: 1 / 3;
+  }
+  #app.audio-course #panel{
+    grid-column: 2;
+    grid-row: 1;
+    min-height: 0;
+  }
+  #app.audio-course #stage{
+    grid-column: 2;
+    grid-row: 2;
+    border-top: 1px solid var(--line);
+    background: var(--bg2);
+    overflow: visible;
+    min-height: 0;
+  }
+  /* 播放条横向铺开，不再是一颗悬浮胶囊 */
+  #app.audio-course .video-bar{
+    position: static;
+    transform: none;
+    width: auto;
+    max-width: none;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--bg2);
+    backdrop-filter: none;
+    padding: 7px 14px 9px;
+  }
+  #app.audio-course .fold-seek{ flex: 1 1 260px; max-width: 620px; }
+  #app.audio-course .tab-body{ padding-bottom: 6px; }
+  #app.audio-course #subsList,
+  #app.audio-course #tab-sum{ padding-bottom: 8px; }
+}
+
+/* 手机：竖着排，播放条在最下面，字幕占上面 */
+@media (max-width: 900px){
+  #app.audio-course{ grid-template-rows: minmax(0, 1fr) auto; }
+  #app.audio-course #stage{ order: 3; border-top: 1px solid var(--line); }
+  #app.audio-course .video-bar{
+    position: static; box-shadow: none; border: 0;
+    border-radius: 0; background: var(--bg2); backdrop-filter: none;
+    padding: 6px 8px 8px;
+  }
+  #app.audio-course .fold-seek{ flex: 1 1 60px; min-width: 0; }
+  #app.audio-course .bar-title{ display: none; }
+  /* 手机上播放条放不下太多东西，把倍速和换课也收起来 */
+  #app.audio-course .video-bar{ flex-wrap: nowrap; overflow: hidden; gap: 6px; }
+  /* 手机放不下这么多：留倍速（听课件常用），状态徽章先收起来 */
+  #app.audio-course .video-bar #btnSwitchCourse,
+  #app.audio-course .video-bar #btnStatus{ display: none; }
+  #app.audio-course .video-bar #rate{ flex: 0 0 auto; font-size: 12px; }
+  #app.audio-course .fold-time{ min-width: 34px; font-size: 11px; }
+}

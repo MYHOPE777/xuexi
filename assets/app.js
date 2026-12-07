@@ -1013,8 +1013,15 @@ function initFold() {
   // 默认就收起来，让字幕和总结占满屏。学员自己想看再点开。
   // 给 #app 打个标记，CSS 就能按课程换提示语
   const app = document.getElementById('app');
+  const isAudioCourse = !!(S.data && S.data.audioOnly);
   if (app && S.data) {
-    app.dataset.audiotrack = S.data.audioOnly ? '1' : '0';
+    app.dataset.audiotrack = isAudioCourse ? '1' : '0';
+    // 纯音频课：没有画面可收可展，整块视频区都不要，只留一条播放条
+    app.classList.toggle('audio-course', isAudioCourse);
+  }
+  if (isAudioCourse && el.btnFold) {
+    el.btnFold.hidden = true;   // 没画面了，收起/展开没意义
+    return;
   }
   const saved = LS.get(K('fold'), null);
   let on = saved === '1';
