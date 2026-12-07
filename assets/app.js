@@ -39,7 +39,6 @@ const el = {
   btnPlay:   $('#btnPlay'),
   rate:      $('#rate'),
   btnStatus: $('#btnStatus'),
-  btnCsv:    $('#btnCsv'),
   btnReload: $('#btnReload'),
   subsSearch:$('#subsSearch'),
   follow:    $('#follow'),
@@ -1311,30 +1310,6 @@ function renderCards() {
     b.onclick = () => seek(+b.dataset.t + 0.01, true);
   });
 }
-
-/* ---------------- 导出 Anki CSV ---------------- */
-function csvCell(s) {
-  return '"' + String(s ?? '').replace(/\r?\n/g, ' / ').replace(/"/g, '""') + '"';
-}
-
-el.btnCsv.onclick = () => {
-  const rows = [];
-  S.data.episodes.forEach((e, i) => {
-    const id = epId(e, i);
-    for (const c of (e.ai?.questions || [])) {
-      const where = `〔第${id}集 ${c.t !== undefined ? fmt(+c.t) : ''}〕`;
-      rows.push([csvCell(c.q), csvCell(`${c.a}  ${where}`)].join(','));
-    }
-  });
-  if (!rows.length) { alert('还没有卡片，先跑 build.py --summarize'); return; }
-
-  const blob = new Blob([rows.join('\r\n')], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = `卡片_${S.data.course || 'course'}.csv`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-};
 
 /* ---------------- 笔记 ---------------- */
 el.noteArea.oninput = () => {
