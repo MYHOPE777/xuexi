@@ -111,6 +111,31 @@ body.has-banner #app{ height: calc(100vh - 34px); }
 }
 .side-foot button{ font-size: 12.5px; padding: 6px 8px; }
 
+/* 换一门课：跟按钮长得一样，但它是链接 */
+.side-foot .side-link,
+.side-foot a{
+  display: block; text-align: center; text-decoration: none;
+  font-size: 12.5px; padding: 6px 8px; border-radius: 8px;
+  color: var(--fg); background: var(--bg3); border: 1px solid var(--line);
+  transition: .14s;
+}
+.side-foot .side-link:hover,
+.side-foot a:hover{ border-color: #33415c; background: #1b2534; }
+.side-foot .side-link:active,
+.side-foot a:active{ transform: translateY(1px); }
+
+/* 手机端品牌行里的换课小按钮 */
+/* 换课按钮：display 交给 .only-narrow 管（桌面隐藏、手机显示），
+   这里只负责长相。写死 display 会盖掉 .only-narrow 的隐藏规则。 */
+#btnSwitchCourse{
+  align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: 8px;
+  text-decoration: none; color: var(--dim); font-size: 15px;
+  border: 1px solid var(--line); background: var(--bg3);
+  flex: 0 0 auto; box-sizing: border-box;
+}
+#btnSwitchCourse:hover{ color: var(--fg); border-color: #33415c; }
+
 /* ===================== 播放器 ===================== */
 #stage{
   display: flex; flex-direction: column;
