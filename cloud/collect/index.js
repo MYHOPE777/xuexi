@@ -29,6 +29,15 @@ const REGION = process.env.COS_REGION || 'ap-chengdu';
 const PREFIX = process.env.LOG_PREFIX || 'study-logs/';
 const ORIGIN = process.env.ALLOW_ORIGIN || '*';
 
+// 视频/音频的签名：桶里 media/ 下的对象是「私有」的，
+// 想播就得带签名，签名几小时后自动失效 —— 链接被转发出去也白搭。
+// 域名优先用 MEDIA_DOMAIN，没配就从 ALLOW_ORIGIN 里剥出来。
+const MEDIA_DOMAIN = (process.env.MEDIA_DOMAIN
+  || String(ORIGIN).replace(/^https?:\/\//, '')).replace(/\/+$/, '');
+const SIGN_EXPIRE = Math.min(86400, Math.max(300,
+  parseInt(process.env.SIGN_EXPIRE || '21600', 10) || 21600));
+const MEDIA_PREFIX = process.env.MEDIA_PREFIX || 'media/';
+
 function cors() {
   return {
     'Access-Control-Allow-Origin': ORIGIN,
@@ -67,6 +76,45 @@ function clean(d) {
   return { hits, missing };
 }
 
+/**
+ * 给 media/ 下的对象出签名地址。
+ * 只签 media/ 前缀，别的路径一律不签 —— 免得这个接口变成万能钥匙。
+ */
+function signOne(cos, key) {
+  return new Promise((resolve, reject) => {
+    cos.getObjectUrl({
+      Bucket: BUCKET,
+      Region: REGION,
+      Key: key,
+      Sign: true,
+      Expires: SIGN_EXPIRE,
+      Protocol: 'https:',
+      Domain: MEDIA_DOMAIN || undefined,   // 用我们的域名，跨域和省事
+      ForceSignHost: false,                // host 不参与签名，换域名也能用
+    }, (err, data) => (err ? reject(err) : resolve(data && data.Url)));
+  });
+}
+
+async function handleSign(cos, body) {
+  const keys = Array.isArray(body.keys) ? body.keys.slice(0, 80) : [];
+  const urls = {};
+  for (const raw of keys) {
+    const key = String(raw || '').replace(/^\/+/, '');
+    if (!key.startsWith(MEDIA_PREFIX) || key.includes('..')) continue;
+    try {
+      const u = await signOne(cos, key);
+      if (u) urls[key] = u;
+    } catch (e) {
+      // 单个失败不影响别的
+    }
+  }
+  return reply(200, {
+    ok: true,
+    exp: Math.floor(Date.now() / 1000) + SIGN_EXPIRE,
+    urls,
+  });
+}
+
 exports.main_handler = async (event) => {
   const method = (event.httpMethod || '').toUpperCase();
   if (method === 'OPTIONS') return reply(204, {});
@@ -82,15 +130,6 @@ exports.main_handler = async (event) => {
     return reply(400, { ok: false, error: 'bad json' });
   }
 
-  // 学员标识：前端生成一个随机串存在 localStorage 里，不涉及个人信息
-  const sid = String(body.sid || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
-  if (!sid) return reply(400, { ok: false, error: 'missing sid' });
-
-  const data = clean(body);
-  const day = new Date().toISOString().slice(0, 10);
-  // 一个学员一天一个文件，覆盖写；体积可控，也方便直接看
-  const key = `${PREFIX}${day}/${sid}.json`;
-
   // 两种取密钥的方式，先看函数有没有配「运行角色」：
   //   配了角色  → 运行时会注入 TENCENTCLOUD_SECRETID / SECRETKEY（临时密钥，更安全）
   //   没配角色  → 退回到环境变量里的 COS_SECRET_ID / COS_SECRET_KEY（长期密钥）
@@ -100,6 +139,24 @@ exports.main_handler = async (event) => {
     SecretKey: process.env.TENCENTCLOUD_SECRETKEY || process.env.COS_SECRET_KEY,
     SessionToken: process.env.TENCENTCLOUD_SESSIONTOKEN || undefined,
   });
+
+  // ① 要视频地址（带签名）
+  if (body.action === 'sign') {
+    try {
+      return await handleSign(cos, body);
+    } catch (e) {
+      return reply(500, { ok: false, error: String((e && e.message) || e).slice(0, 200) });
+    }
+  }
+
+  // 学员标识：前端生成一个随机串存在 localStorage 里，不涉及个人信息
+  const sid = String(body.sid || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  if (!sid) return reply(400, { ok: false, error: 'missing sid' });
+
+  const data = clean(body);
+  const day = new Date().toISOString().slice(0, 10);
+  // 一个学员一天一个文件，覆盖写；体积可控，也方便直接看
+  const key = `${PREFIX}${day}/${sid}.json`;
 
   try {
     await new Promise((resolve, reject) => {

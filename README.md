@@ -491,6 +491,40 @@ python cos_deploy.py --prune
 | 原件 45 GB | 5.4 元 | 0.96 元 | 22.8 元 |
 | **压到 720p 12 GB** | **1.4 元** | **0.25 元** | **6.0 元** |
 
+## 别让人白嫖流量：私有 + 签名 + 防盗链
+
+`media/` 下的视频音频是**私有读**的：直接拼地址会 403，必须带签名。
+
+```
+浏览器 → 云函数（POST {action:"sign", keys:[...]}）
+       → 拿到带 q-signature 的地址（6 小时有效）
+       → <video> 用这个地址播
+```
+
+签名逻辑在 `assets/app.js` 的 `mediaUrl()`，云函数在 `cloud/collect/index.js`
+的 `handleSign()`。改了有效期就改函数环境变量 `SIGN_EXPIRE`（秒）。
+
+上传时自动带上私有权限：
+
+```powershell
+python upload_media.py --course weike --dir E:\weike-720p     # 默认 ACL=private
+python tools/set_media_private.py --course weike              # 补救已有的对象
+python tools/set_media_private.py --course weike --public     # 后悔药
+```
+
+**Referer 防盗链**（挡「别人把地址嵌到自己网页里」）需要在控制台点一下，
+因为现在的密钥只有数据权限，改不了桶配置：
+
+```
+COS 控制台 → 你的桶 → 安全管理 → 防盗链
+  状态        启用
+  名单类型    白名单
+  域名        *.bzfeicui.com
+  空 Referer  允许        ← 必须允许，否则地址栏直接打开会被拦
+```
+
+有 `QcloudCOSFullAccess` 权限的话也可以跑 `python tools/set_referer.py --domains '*.bzfeicui.com'`。
+
 ## 彻底的解法：站和视频搬到同一台机器（NAS）
 
 上面那个「点一下」已经是网页能做到的极限了 —— 因为文件和网页不在同一个源。

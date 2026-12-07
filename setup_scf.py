@@ -194,6 +194,9 @@ def main():
         "COS_REGION": region,
         "LOG_PREFIX": "study-logs/",
         "ALLOW_ORIGIN": domain or "*",
+        # 媒体签名：media/ 下是私有对象，浏览器要带签名才播得了
+        "MEDIA_DOMAIN": (domain or "").replace("https://", "").replace("http://", ""),
+        "SIGN_EXPIRE": "21600",          # 签名有效期 6 小时
         # 没有运行角色的时候，靠这两个长期密钥访问 COS。
         # 配了角色的话代码会优先用运行时注入的临时密钥，这两个就不生效。
         "COS_SECRET_ID": sid,

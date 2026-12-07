@@ -876,18 +876,69 @@ async function reGrantFolder() {
   }
 }
 
-function loadVideo(e) {
+/* ---------------- 媒体签名 ----------------
+   桶里 media/ 下的视频音频设成了「私有读」：直接拼地址会被 403 挡住。
+   这里向云函数要一份带签名的地址（有效期 6 小时），存在内存里重复用。
+   没配云函数、或者签名失败 → 退回原地址（会 403，但页面不会崩）。 */
+// 注入的网址在页面最末尾，app.js 先执行 —— 不能在这里取值，用的时候现读
+const signBase = () => window.__STUDY_LOG_URL__ || '';
+const SIGN_CACHE = new Map();      // key → {url, exp}
+
+/** 从 https://域名/media/weike/01%20xx.mp4 里取出 media/weike/01 xx.mp4 */
+function mediaKey(u) {
+  try {
+    const x = new URL(u, location.href);
+    if (!x.pathname.includes('/media/')) return '';
+    return decodeURIComponent(x.pathname.replace(/^\/+/, ''));
+  } catch { return ''; }
+}
+
+async function signKeys(keys) {
+  const base = signBase();
+  if (!base || !keys.length) return;
+  const r = await fetch(base, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'sign', keys }),
+  });
+  const j = await r.json();
+  if (!j || !j.ok) throw new Error((j && j.error) || '签名失败');
+  for (const [k, u] of Object.entries(j.urls || {})) {
+    SIGN_CACHE.set(k, { url: u, exp: j.exp || 0 });
+  }
+}
+
+/** 原始地址 → 带签名的地址。不需要签名的（网盘、课件图）原样返回 */
+async function mediaUrl(raw) {
+  if (!raw) return raw;
+  const k = mediaKey(raw);
+  if (!k) return raw;
+  const now = Date.now() / 1000;
+  const hit = SIGN_CACHE.get(k);
+  if (hit && (!hit.exp || hit.exp - now > 600)) return hit.url;   // 提前 10 分钟换新的
+  try {
+    await signKeys([k]);
+    const h2 = SIGN_CACHE.get(k);
+    return h2 ? h2.url : raw;
+  } catch (e) {
+    console.warn('[签名]', e && e.message ? e.message : e);
+    return raw;
+  }
+}
+
+async function loadVideo(e) {
   releaseLocal();             // 换集就清掉指针
   S.srcQueue = [];
   S.localTried = false;       // 换集重置格式提示
   S.localExt = '';
   S.audioMode = false;
+  S.resigned = false;         // 换集重置「已换过一次签名」
 
   // 服务器上有音频（纯音频课）→ 直接放，不用选文件。
   // 手机上也能听，不用先把几百 MB 下载下来。
   if (e && e.audio) {
     S.audioMode = true;
-    S.srcQueue = [e.audio];
+    S.srcQueue = [await mediaUrl(e.audio)];
     S.hadSource = true;
     document.getElementById('app').classList.add('audio-mode');
     const face = document.getElementById('audioFace');
@@ -922,7 +973,7 @@ function loadVideo(e) {
     return;
   }
 
-  if (e.videoWeb) S.srcQueue.push(e.videoWeb);
+  if (e.videoWeb) S.srcQueue.push(await mediaUrl(e.videoWeb));
   if (e.video) S.srcQueue.push(e.video);
   S.hadSource = S.srcQueue.length > 0;
   playNextSource();
@@ -986,8 +1037,23 @@ function playNextSource() {
   el.video.playbackRate = +el.rate.value || 1;
 }
 
-el.video.addEventListener('error', () => {
-  if (!el.video.getAttribute('src')) return;
+el.video.addEventListener('error', async () => {
+  const src = el.video.getAttribute('src') || '';
+  if (!src) return;
+
+  // 签名过期了？换一个新的再试一次。
+  // 场景：晚上看到一半暂停，第二天接着看 —— 6 小时的签名早就失效了。
+  const k = mediaKey(src);
+  if (k && !S.resigned) {
+    S.resigned = true;
+    SIGN_CACHE.delete(k);
+    const fresh = await mediaUrl(src.split('?')[0]);
+    if (fresh && fresh !== src) {
+      el.video.src = fresh;
+      el.video.load();
+      return;
+    }
+  }
   playNextSource();          // 第一个源放不了，自动换下一个
 });
 

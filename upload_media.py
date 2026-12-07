@@ -54,6 +54,8 @@ def main():
     ap.add_argument("--force", action="store_true", help="云端已有同大小也重传")
     ap.add_argument("--part", type=int, default=8, help="分片大小 MB，默认 8")
     ap.add_argument("--threads", type=int, default=4, help="分片并发，默认 4")
+    ap.add_argument("--acl", default="private",
+                    help="对象权限，默认 private（要签名才读）；填 default 则跟桶一致")
     args = ap.parse_args()
 
     try:
@@ -119,6 +121,8 @@ def main():
                 Bucket=bucket, Key=key, LocalFilePath=p,
                 PartSize=args.part, MAXThread=args.threads, EnableMD5=False,
                 ContentType=ctype, CacheControl=CACHE,
+                # 私有读：不给签名就打不开，链接被转发出去也会过期
+                ACL=args.acl,
             )
         except Exception as e:
             fail += 1
