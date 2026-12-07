@@ -848,3 +848,31 @@ body.mat-open{ overflow: hidden; }
   display: inline-block; font-size: 11.5px; color: var(--dim);
   font-variant-numeric: tabular-nums; min-width: 38px; text-align: right;
 }
+
+/* ===================== 纯音频课的「封面」 ===================== */
+/* 视频区不该是一块黑，给个说明 */
+.audio-face{
+  position: absolute; inset: 0; z-index: 2;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 10px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, #1b2740 0%, #0d1320 62%, #0a0e16 100%);
+  text-align: center; padding: 24px;
+}
+.audio-face[hidden]{ display: none; }
+.af-icon{
+  font-size: 54px; line-height: 1; opacity: .92;
+  filter: drop-shadow(0 6px 22px rgba(120,160,255,.35));
+}
+.af-title{
+  font-size: 17px; font-weight: 650; color: #e6edf3;
+  max-width: 82%; line-height: 1.5;
+}
+.af-hint{ font-size: 12.5px; color: var(--dim); line-height: 1.7; }
+/* 音频模式下 video 元素本身不用显示，但还得留着放声音 */
+#app.audio-mode #video{
+  position: absolute; width: 1px; height: 1px;
+  opacity: 0; pointer-events: none;
+}
+/* 展开画面时视频区本来就不高，别让封面把播放条挤走 */
+#app.audio-mode .video-wrap{ position: relative; }

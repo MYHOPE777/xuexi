@@ -65,6 +65,12 @@
   <section id="stage">
     <div class="video-wrap">
       <video id="video" controls preload="metadata" playsinline webkit-playsinline></video>
+      <!-- 纯音频课：视频区换成这个，别显示一块黑屏 -->
+      <div id="audioFace" class="audio-face" hidden>
+        <div class="af-icon">🎧</div>
+        <div class="af-title" id="audioFaceTitle"></div>
+        <div class="af-hint">这门课是录音，画面没有内容 · 点 📻 收起后字幕占满屏</div>
+      </div>
       <div id="noVideo" class="no-video" hidden>
         <div class="nv-icon">▶</div>
         <p id="nvTitle">这一集还没有可播放的视频</p>
@@ -82,7 +88,7 @@
       <button id="btnMenu" class="icon-btn only-narrow" title="目录">☰</button>
       <a id="btnSwitchCourse" class="icon-btn only-narrow" href="../"
          title="换一门课">⇄</a>
-      <button id="btnFold" class="icon-btn only-narrow" title="收起视频，只听声音">📻</button>
+      <button id="btnFold" class="icon-btn" title="收起 / 展开视频">📻</button>
       <button id="btnPrev" class="icon-btn" title="上一集 (Alt+←)">◀</button>
       <button id="btnPlay" class="icon-btn" title="播放/暂停 (空格)">▶</button>
       <button id="btnNext" class="icon-btn" title="下一集 (Alt+→)">▶|</button>

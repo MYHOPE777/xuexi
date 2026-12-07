@@ -256,7 +256,9 @@ def main():
 
     # 这些前缀是「数据」，不是「网站文件」，--prune 绝对不能碰。
     # 踩过一次：--prune 把 study-logs/ 里学员上报的记录全删了。
-    PROTECTED = ("study-logs/", "scf/", "backup/", "logs/")
+    # media/ 是课程音视频（比如扫地僧那门的 m4a），
+    # 不在 dist 里但要留着，--prune 绝对不能删
+    PROTECTED = ("study-logs/", "scf/", "backup/", "logs/", "media/")
 
     # 清掉云端多出来的文件（比如换成加密版后，旧的明文 data.json）
     if args.prune:

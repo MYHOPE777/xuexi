@@ -797,6 +797,25 @@ function loadVideo(e) {
   S.srcQueue = [];
   S.localTried = false;       // 换集重置格式提示
   S.localExt = '';
+  S.audioMode = false;
+
+  // 服务器上有音频（纯音频课）→ 直接放，不用选文件。
+  // 手机上也能听，不用先把几百 MB 下载下来。
+  if (e && e.audio) {
+    S.audioMode = true;
+    S.srcQueue = [e.audio];
+    S.hadSource = true;
+    document.getElementById('app').classList.add('audio-mode');
+    const face = document.getElementById('audioFace');
+    const ft = document.getElementById('audioFaceTitle');
+    if (ft) ft.textContent = e.title || '';
+    if (face) face.hidden = false;
+    el.epTitle.textContent = (e.title || '') + '  ·  音频';
+    playNextSource();
+    return;
+  }
+  document.getElementById('app').classList.remove('audio-mode');
+  { const face = document.getElementById('audioFace'); if (face) face.hidden = true; }
 
   // 这一集之前批量选过视频 → 直接用
   const hit = LOCAL.get(S.ep);

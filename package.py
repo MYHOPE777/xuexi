@@ -104,6 +104,9 @@ def strip_video(data):
             n += 1
         e.pop("video", None)
         e.pop("videoIpad", None)
+        # audioWeb 是本机绝对路径，别传到公网上；
+        # audio 是服务器地址，要留着
+        e.pop("audioWeb", None)
     data["videoMode"] = "local"
     return n
 

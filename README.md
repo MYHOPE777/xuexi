@@ -276,6 +276,45 @@ CpTerm.exportLog()   // { hits: {词: {n: 次数, eps: [集号]}}, missing: {...
 
 点了很多次的词 = 大概率是没听过的概念，可以拿去开公开课讲。
 
+## 纯音频课：视频换成音频
+
+有的课画面没内容（老师在台上讲话），视频流纯属浪费空间和流量。
+
+```powershell
+python build_audio.py sds --dry             # 看看会转成什么
+python build_audio.py sds                   # 转码，不动原文件
+python build_audio.py sds --delete-source --yes   # 验证通过后删原 mp4
+python build_audio.py sds --upload          # 传到 COS，data.json 写 audio 地址
+```
+
+实测（扫地僧那门 15.24 小时）：
+
+```
+1658 MB 的 mp4  →  423 MB 的 m4a（AAC 64k 单声道）   25.5%
+5 集时长差全部 0.00 秒
+```
+
+安全措施：
+
+```
+· 转完先比时长，差超过 2 秒算失败
+· 全部成功之后才删原文件
+· 删之前把清单写进 _音频转换记录.json，删错了能查
+```
+
+转完 `data.json` 里会多两个字段：
+
+```json
+{ "audio": "https://xuexi.bzfeicui.com/media/sds/01 ….m4a",
+  "audioWeb": "E:/转码完成/…/01 ….m4a" }
+```
+
+`audio` 是公网地址（会打包上线），`audioWeb` 是本机路径（上线前会被抹掉）。
+
+播放器检测到 `audio` 就直接播，用户不用选文件 —— **手机上也能直接听**。
+
+COS 上这些文件放在 `media/<课程id>/`，`cos_deploy.py --prune` 不会删它们。
+
 ## 学情报表：https://xuexi.bzfeicui.com/report
 
 一条命令刷新线上报表：
