@@ -79,3 +79,6 @@ _backup-before-cleanup.json
 api/
 glossary.json
 node_modules/
+_t_sds/
+_t_ui/
+_t1/
