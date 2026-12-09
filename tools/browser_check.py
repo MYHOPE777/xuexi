@@ -159,6 +159,27 @@ PROBE = r"""
         headers: { 'Content-Type': 'application/json' } });
     } catch (x) {}
   });
+
+  // 专门验"视频折叠时有没有能点的展开条"
+  if (window.__TEST_FOLD__) {
+    setTimeout(function () {
+      var app = document.getElementById('app');
+      var tip = document.getElementById('foldTip');
+      var before = app ? app.className : '';
+      var tipVisible = tip ? (tip.offsetHeight > 0 && !tip.hidden) : false;
+      if (tip) tip.click();
+      setTimeout(function () {
+        fetch('/__probe', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            state: 'foldfix', beforeFold: before,
+            tipVisible: tipVisible,
+            afterFold: app ? app.className : '',
+            tipText: tip ? tip.textContent.trim() : '',
+          }) });
+      }, 500);
+    }, 1500);
+  }
 })();
 </script>
 """
@@ -229,6 +250,8 @@ def main():
                     help="拿到结果后再让浏览器多跑几秒（测 ?diag=1 自动上报时要给）")
     ap.add_argument("--settle", type=int, default=3000,
                     help="页面列表出来后等多久再读数，默认 3000ms（音频课要调大）")
+    ap.add_argument("--seed-fold", action="store_true",
+                    help="强插\"视频折叠\"状态，验展开提示条好不好用")
     args = ap.parse_args()
 
     src = os.path.join(HERE, "dist", args.course)
@@ -268,6 +291,19 @@ def main():
         inject += ('<script>try{localStorage.setItem("cp.pw",'
                    + repr(pw).replace("'", '"') + ');}catch(e){}</script>')
     inject += f'<script>window.__SETTLE__={int(args.settle)};</script>'
+    if args.seed_fold:
+        # 把"折叠"状态强行塞进去，模拟用户之前误触过
+        import json as _json
+        try:
+            cj = _json.load(open(os.path.join(HERE, "courses", args.course,
+                                              "course.json"), encoding="utf-8"))
+            cname = cj.get("course") or cj.get("name") or ""
+        except Exception:
+            cname = ""
+        if cname:
+            inject += ('<script>try{localStorage.setItem('
+                       + _json.dumps(f"cp.{cname}.foldv2", ensure_ascii=False)
+                       + ',"1");window.__TEST_FOLD__=1;}catch(e){}</script>')
 
     idx = os.path.join(tmp, "index.html")
     html = open(idx, encoding="utf-8").read()
@@ -343,6 +379,9 @@ def main():
     sign = [c for c in CAPTURED if c.get("state") == "signtest"]
     for s in sign[:2]:
         print("  签名接口:", json.dumps(s, ensure_ascii=False)[:400])
+    fold = [c for c in CAPTURED if c.get("state") == "foldfix"]
+    for f in fold[:1]:
+        print("  折叠修复:", json.dumps(f, ensure_ascii=False))
     return 0
 
 

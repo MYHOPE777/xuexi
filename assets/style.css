@@ -715,12 +715,20 @@ html{
   border-top: 1px solid var(--line);
   background: var(--bg2);
 }
-/* 收起后底部加一条提示，免得不知道声音还在放 */
-#app.vid-fold #stage::after{
-  content: var(--fold-hint, '📻 只听声音（再点 📻 展开画面）');
-  display: block; padding: 6px 12px 0;
-  font-size: 11.5px; color: var(--dim); text-align: center;
+/* 收起后给一条"点这里展开"的横条 —— 做成真的按钮，别只写一句话。
+   （之前用的是 ::after 伪元素，写的是"再点 📻"，但那时按钮已经变成 🎬 了，
+     用户根本对不上号。） */
+.fold-tip{
+  display: none; width: 100%; box-sizing: border-box;
+  padding: 9px 12px 10px; font-size: 12px; cursor: pointer;
+  color: #8ab4ff; background: var(--bg2);
+  border: 0; border-top: 1px dashed #2b3a52;
+  text-align: center;
 }
+.fold-tip:hover{ background: #161f2e; color: #a8c8ff; }
+#app.vid-fold .fold-tip{ display: block; }
+/* 纯音频课没有画面可展开，这条不要 */
+#app[data-audiotrack="1"] .fold-tip{ display: none !important; }
 
 /* ===================== 课件 ===================== */
 .mats-head{

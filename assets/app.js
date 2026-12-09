@@ -65,6 +65,7 @@ const el = {
   btnDownload2:  $('#btnDownload2'),
   btnRestore:    $('#btnRestore'),
   btnLockOut:    $('#btnLockOut'),
+  foldTip:       $('#foldTip'),
   btnRestore2:   $('#btnRestore2'),
   nvRestore:     $('#nvRestore'),
   nvDirName:     $('#nvDirName'),
@@ -1292,7 +1293,9 @@ function applyFold(on) {
   if (!app) return;
   app.classList.toggle('vid-fold', !!on);
   if (el.btnFold) el.btnFold.textContent = on ? '🎬' : '📻';
-  LS.set(K('fold'), on ? '1' : '0');
+  if (el.foldTip) el.foldTip.hidden = !on;
+  // 键名加了 v2：以前存下的"折叠"是一次误触，一次性作废，别让人一直看不到画面
+  LS.set(K('foldv2'), on ? '1' : '0');
 }
 
 function initFold() {
@@ -1311,7 +1314,7 @@ function initFold() {
     el.btnFold.hidden = true;   // 没画面了，收起/展开没意义
     return;
   }
-  const saved = LS.get(K('fold'), null);
+  const saved = LS.get(K('foldv2'), null);
   let on = saved === '1';
   if (saved === null && S.data && S.data.audioOnly) on = true;
   applyFold(on);
@@ -1319,6 +1322,7 @@ function initFold() {
     const cur = !document.getElementById('app').classList.contains('vid-fold');
     applyFold(cur);
   };
+  if (el.foldTip) el.foldTip.onclick = () => applyFold(false);
 }
 
 
