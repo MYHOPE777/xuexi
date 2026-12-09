@@ -53,7 +53,7 @@ def inject_study_log(html_path):
             h = f.read()
     except Exception:
         return False
-    if "__STUDY_LOG_URL__" in h or "</body>" not in h:
+    if "__BUILD__" in h or "</body>" not in h:
         return False
     h = h.replace("</body>", tag + "</body>", 1)
     try:
@@ -65,15 +65,22 @@ def inject_study_log(html_path):
 
 
 def study_log_tag():
-    """把学习数据上报的网址注进页面。
+    """把学习数据上报的网址 + 这次的构建号注进页面。
 
     网址在 keys.env 的 STUDY_LOG_URL 里（由云函数触发器给的）。
     没有就不注 —— 前端检测不到就不上报，功能不受影响。
+
+    构建号（__BUILD__）用来判断"设备上跑的是不是最新版"：
+    手机上如果还显示旧构建号，就是缓存或 Service Worker 没更新，
+    而不是部署没生效。
     """
     url = os.environ.get("STUDY_LOG_URL", "").strip()
-    if not url:
-        return ""
-    return f'<script>window.__STUDY_LOG_URL__={json.dumps(url)};</script>\n'
+    import time as _t
+    build = _t.strftime("%m%d-%H%M")
+    parts = [f'window.__BUILD__="{build}";']
+    if url:
+        parts.insert(0, f"window.__STUDY_LOG_URL__={json.dumps(url)};")
+    return "<script>" + "".join(parts) + "</script>\n"
 
 
 # 要打包的文件（视频单独控制）

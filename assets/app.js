@@ -1004,6 +1004,7 @@ function sendDiag(state, extra) {
     action: 'diag', state: state, sid: sid || 'd000',
     course: S.data ? S.data.course : '', ep: S.ep,
     ua: navigator.userAgent,
+    build: window.__BUILD__ || '',
   }, extra || {});
   fetch(base, {
     method: 'POST',
@@ -2107,6 +2108,9 @@ function renderCards() {
       action: 'diag', sid: sid || 'd000',
       course: S.data ? S.data.course : '', ep: S.ep,
       ua: navigator.userAgent, dpr: window.devicePixelRatio || 1,
+      build: window.__BUILD__ || '',
+      firstEpMs: PAGE_T.firstEpMs || -1,
+      dataMs: PAGE_T.dataMs || -1,
       ...snap,
     };
     fetch(base, {
@@ -2123,8 +2127,21 @@ function renderCards() {
     const cues = (S.cueNodes || []).length;
     const ltLast = lt.slice(-1)[0] ?? 0;
     const L = layoutSnap();
+    let dataInfo = '';
+    try {
+      const res = (performance.getEntriesByType('resource') || [])
+        .filter(e => /data\.(enc|json)/.test(e.name))[0];
+      if (res) {
+        const kb = (n) => Math.round((n || 0) / 1024);
+        dataInfo = `${kb(res.transferSize)}KB/${kb(res.decodedBodySize)}KB`
+          + (res.transferSize === 0 ? '(缓存)' : '')
+          + ` ${Math.round(res.duration)}ms`;
+      }
+    } catch (e) {}
     box.textContent =
-      `帧率   ${fps} fps      掉帧 ${slowPerSec}/秒   最慢 ${worstMs}ms\n`
+      `版本   ${window.__BUILD__ || '?'}   首屏 ${PAGE_T.firstEpMs || '?'}ms\n`
+      + `数据   ${dataInfo || '?'}   解密后 ${PAGE_T.dataMs || '?'}ms\n`
+      + `帧率   ${fps} fps      掉帧 ${slowPerSec}/秒   最慢 ${worstMs}ms\n`
       + `节点   ${nodes.toLocaleString()}     字幕节点 ${cues.toLocaleString()}\n`
       + `JS堆   ${heap} MB       最近长任务 ${ltLast}ms\n`
       + `标签   ${S.tab || '-'}   本集 ${S.ep + 1}/${S.data ? S.data.episodes.length : 0} 集\n`
