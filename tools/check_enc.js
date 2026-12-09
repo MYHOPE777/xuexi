@@ -35,8 +35,9 @@ let text;
 try {
   const d = crypto.createDecipheriv('aes-256-gcm', key, iv);
   d.setAuthTag(ct.subarray(ct.length - 16));
-  text = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()])
-    .toString('utf8');
+  let out = Buffer.concat([d.update(ct.subarray(0, ct.length - 16)), d.final()]);
+  if (blob.gz) out = require('zlib').gunzipSync(out);   // v2：先压后加密
+  text = out.toString('utf8');
 } catch (e) {
   console.error('解密失败：' + e.message);
   console.error('（密码不对？或者参数跟浏览器那边不一致）');
@@ -54,3 +55,4 @@ console.log('  videoWeb  :', e0.videoWeb || '(无)');
 console.log('  hls       :', e0.hls || '(无)');
 console.log('  明文字节  :', Buffer.byteLength(text, 'utf8'));
 console.log('  密文字节  :', ct.length);
+console.log('  是否先压  :', blob.gz ? `是（压到 ${(ct.length / (blob.rawBytes || 1) * 100).toFixed(0)}%）` : '否');

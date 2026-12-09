@@ -1029,6 +1029,7 @@ function reportStartTiming() {
     playMs: t.t5 ? now - t.t5 : -1,                // 到出声
     isHls: !!S.hlsSrc,
     lazy: !!t.canLazy,
+    ios: IS_IOS,
     segs: t.segs || 0,
     net: (navigator.connection && navigator.connection.effectiveType) || '',
     viewport: (window.innerWidth + 'x' + window.innerHeight),
@@ -1049,20 +1050,9 @@ async function loadVideo(e) {
   // 手机上也能听，不用先把几百 MB 下载下来。
   if (e && e.audio) {
     S.audioMode = true;
-    // 音频也走 HLS：一段 m4a 右键就能存，切成片之后同样没得存
-    let hsrc = '';
-    if (e.hls) {
-      try {
-        hsrc = await hlsSource(e);
-      } catch (err) {
-        console.warn('[HLS] 音频用不了，退回 m4a：',
-          err && err.message ? err.message : err);
-      }
-    }
     destroyHls();
-    S.hlsSrc = hsrc || '';
-    const plain = await mediaUrl(e.audio);
-    S.srcQueue = hsrc ? [hsrc, plain] : [plain];
+    S.hlsSrc = '';                       // HLS 撤了，直接播 m4a
+    S.srcQueue = [await mediaUrl(e.audio)];
     S.hadSource = true;
     document.getElementById('app').classList.add('audio-mode');
     const face = document.getElementById('audioFace');
@@ -1097,9 +1087,8 @@ async function loadVideo(e) {
     return;
   }
 
-  // 有 HLS 切片就优先用它：一个 mp4 右键就能另存，
-  // 切成几百片之后浏览器里根本没有"另存为"这个选项。
-  if (e.hls) {
+  // HLS 已撤（见上面的说明）：直接走签名后的 mp4，点开就播
+  if (false && e.hls) {
     try {
       const src = await hlsSource(e);
       if (src) {
@@ -1134,8 +1123,24 @@ function destroyHls() {
   S.hlsSrc = '';
 }
 
+/* ---------------- 播放策略：只走原文件 ----------------
+   试过 HLS（切片）来防下载，结论是**不值得**：
+     · iOS Safari 上 hls.js 起不来，白签几百个片段再报错退回 mp4，实测 49 秒
+     · 安卓也要为一集多跑好几趟签名，起播明显变慢
+   播放丝滑是第一优先级，所以 HLS 整条路撤掉了，直接播签名后的 mp4 / m4a。
+   （防下载现在只剩：对象私有 + 6 小时签名 + Referer 白名单，不挡"边播边存"。） */
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
 /** 把 m3u8 里的分片地址补成绝对地址（先不签名，播放时再逐片签），返回 blob 地址 */
 async function hlsSource(ep) {
+  // HLS 已整条撤销（见文件上方说明）。这里留个空实现，
+  // 万一哪条旧路径还调用它，也不会炸。
+  return '';
+}
+
+/** 旧实现（保留备查：以后真要再做"防下载"，从这里恢复） */
+async function hlsSourceLegacy(ep) {
   if (!ep || !ep.hls) return '';
   const Hls = window.Hls;
   if (!Hls || !Hls.isSupported()) return '';

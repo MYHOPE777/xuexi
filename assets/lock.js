@@ -147,16 +147,26 @@
   }
 
   /* ---------- 解密 ---------- */
+  /** gzip 解压（数据在加密前压过，体积能小到 1/5） */
+  async function gunzip(buf) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('这个浏览器不支持解压课程数据，请升级系统或换个浏览器');
+    }
+    const s = new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return new Response(s).arrayBuffer();
+  }
+
   async function decrypt(blob, password) {
     if (!global.crypto || !crypto.subtle) {
       throw new Error('这个环境不支持解密（需要 HTTPS 或 localhost）');
     }
     const key = await deriveKey(password, b64ToBuf(blob.salt), blob.iter);
-    const plain = await crypto.subtle.decrypt(
+    let plain = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: b64ToBuf(blob.iv) },
       key,
       b64ToBuf(blob.ct)
     );
+    if (blob.gz) plain = await gunzip(plain);      // v2：先压后加密
     return JSON.parse(new TextDecoder().decode(plain));
   }
 
@@ -367,6 +377,9 @@
         closeLock();
         return data;
       } catch (e) {
+        // 环境不支持（没有 WebCrypto / 没有 DecompressionStream）就别当密码错，
+        // 否则会让人反复输密码，还以为是自己记错了
+        if (e && /不支持(解压|解密)/.test(String(e.message))) throw e;
         clearPW();
         pw = '';
         hint = '密码不对，再试一次';

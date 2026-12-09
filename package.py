@@ -179,18 +179,25 @@ def link_hls(data, prefix):
 
 
 def encrypt_data(obj, password):
-    """用密码把课程数据加密。浏览器端用相同参数解密。
+    """用密码把课程数据压缩 + 加密。浏览器端用相同参数解开。
+
+    为什么要先压再加密：
+        JSON 能压到 1/5，而**加密后的密文一点也压不动**（高熵）。
+        课程数据 4 MB → gzip 后约 0.8 MB → 手机首次打开从 5.7 秒降到 1 秒多。
+        压缩放在加密前，浏览器解开后先 inflate 再 JSON.parse。
 
     PBKDF2-SHA256 派生 256 位密钥 → AES-GCM 加密。
     没有密码的人只能拿到一堆乱码。
     """
     import base64
+    import gzip
     import hashlib
     import os as _os
 
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-    plain = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    plain = gzip.compress(raw, 6)
     salt = _os.urandom(16)
     iv = _os.urandom(12)
     iters = 250000
@@ -200,7 +207,10 @@ def encrypt_data(obj, password):
     b64 = lambda b: base64.b64encode(b).decode("ascii")
     return {
         "__encrypted": True,
-        "v": 1,
+        "v": 2,
+        "gz": True,                 # 解出来后要先 gunzip
+        "rawBytes": len(raw),
+        "gzBytes": len(plain),
         "alg": "AES-GCM-256",
         "kdf": "PBKDF2-SHA256",
         "iter": iters,
