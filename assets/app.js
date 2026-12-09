@@ -954,7 +954,57 @@ async function mediaUrl(raw) {
   });
 })();
 
+/* ---------------- 起播耗时上报 ----------------
+   "切一集要等几十秒才出画面"这种问题，光看代码猜不出来。
+   这里记下每一段的耗时，超过 4 秒就自动传一份，直接看是哪一段慢。 */
+function sendDiag(state, extra) {
+  const base = signBase();
+  if (!base) return;
+  let sid = '';
+  try {
+    sid = localStorage.getItem('cp.sid') || '';
+    if (!sid) {
+      sid = 'd' + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem('cp.sid', sid);
+    }
+  } catch (e) {}
+  const body = Object.assign({
+    action: 'diag', state: state, sid: sid || 'd000',
+    course: S.data ? S.data.course : '', ep: S.ep,
+    ua: navigator.userAgent,
+  }, extra || {});
+  fetch(base, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).catch(() => {});
+}
+
+function reportStartTiming() {
+  const t = S.t || {};
+  if (!t.t0) return;
+  const now = Date.now();
+  const total = now - t.t0;
+  if (total < 4000) return;                 // 不慢就别打扰
+  sendDiag('start-timing', {
+    totalMs: total,
+    signMs: t.t1 ? t.t1 - t.t0 : -1,        // 清单签名
+    playlistMs: t.t2 && t.t1 ? t.t2 - t.t1 : -1,   // 取清单
+    rewriteMs: t.t3 && t.t2 ? t.t3 - t.t2 : -1,    // 改清单
+    manifestMs: t.t4 && t.t3 ? t.t4 - t.t3 : -1,   // 解析清单
+    fragMs: t.t5 && t.t4 ? t.t5 - t.t4 : -1,       // 第一片到手
+    playMs: t.t5 ? now - t.t5 : -1,                // 到出声
+    isHls: !!S.hlsSrc,
+    lazy: !!t.canLazy,
+    segs: t.segs || 0,
+    net: (navigator.connection && navigator.connection.effectiveType) || '',
+    viewport: (window.innerWidth + 'x' + window.innerHeight),
+  });
+}
+
 async function loadVideo(e) {
+  S.t = { t0: Date.now() };   // 计时起点：分段的耗时都记在 S.t 里
+  S.retriedSignAll = false;
   releaseLocal();             // 换集就清掉指针
   S.srcQueue = [];
   S.localTried = false;       // 换集重置格式提示
@@ -1051,50 +1101,91 @@ function destroyHls() {
   S.hlsSrc = '';
 }
 
-/** 把 m3u8 里的分片地址换成带签名的绝对地址，返回一个 blob 地址 */
+/** 把 m3u8 里的分片地址补成绝对地址（先不签名，播放时再逐片签），返回 blob 地址 */
 async function hlsSource(ep) {
   if (!ep || !ep.hls) return '';
   const Hls = window.Hls;
   if (!Hls || !Hls.isSupported()) return '';
   const plUrl = ep.hls;
+  S.t = S.t || {};
+  S.t.t0 = S.t.t0 || Date.now();
+
   const signed = await mediaUrl(plUrl);
   if (!signed) return '';
+  S.t.t1 = Date.now();                    // 清单签名好了
   const r = await fetch(signed);
   if (!r.ok) throw new Error('播放清单 ' + r.status);
   const text = await r.text();
+  S.t.t2 = Date.now();                    // 清单取回来了
+
   const base = plUrl.slice(0, plUrl.lastIndexOf('/') + 1);
-
-  // 收集清单里所有分片（含 init），批量签名
-  const names = [];
   const lines = text.split(/\r?\n/);
-  for (const ln of lines) {
-    const m = ln.match(/URI="([^"]+)"/);
-    if (m && !/^https?:/i.test(m[1])) names.push(m[1]);
-    else if (ln && !ln.startsWith('#') && !/^https?:/i.test(ln)) names.push(ln.trim());
-  }
-  const uniq = [...new Set(names)];
-  if (!uniq.length) throw new Error('清单里没有分片');
+  const abs = (n) => (/^https?:/i.test(n) ? n : base + n);
 
-  const keys = uniq.map(n => mediaKey(base + n)).filter(Boolean);
-  for (let i = 0; i < keys.length; i += 1500) {
-    await signKeys(keys.slice(i, i + 1500));
+  // 能不能"边播边签"取决于 hls.js 有没有暴露默认加载器。
+  // 没有的话必须现在就把所有分片签好 —— 慢一点，但保证能播。
+  const canLazy = !window.__FORCE_SIGNALL__
+    && !!(Hls.DefaultConfig && Hls.DefaultConfig.loader);
+  S.t.canLazy = canLazy;
+
+  let signAll = null;
+  if (!canLazy) {
+    const names = [];
+    for (const ln of lines) {
+      const m = ln.match(/URI="([^"]+)"/);
+      if (m && !/^https?:/i.test(m[1])) names.push(m[1]);
+      else if (ln && !ln.startsWith('#') && !/^https?:/i.test(ln)) names.push(ln.trim());
+    }
+    const keys = [...new Set(names)].map(n => mediaKey(abs(n))).filter(Boolean);
+    S.t.segs = keys.length;
+    for (let i = 0; i < keys.length; i += 1500) {
+      await signKeys(keys.slice(i, i + 1500));
+    }
+    signAll = (n) => {
+      const k = mediaKey(abs(n));
+      const hit = k ? SIGN_CACHE.get(k) : null;
+      return hit ? hit.url : abs(n);
+    };
   }
 
-  const abs = (n) => {
-    const k = mediaKey(base + n);
-    const hit = k ? SIGN_CACHE.get(k) : null;
-    return hit ? hit.url : base + n;
-  };
   const outText = lines.map(ln => {
     if (ln.startsWith('#EXT-X-MAP:')) {
-      return ln.replace(/URI="([^"]+)"/, (s, n) => 'URI="' + abs(n) + '"');
+      return ln.replace(/URI="([^"]+)"/, (s, n) => 'URI="' + (signAll ? signAll(n) : abs(n)) + '"');
     }
-    if (ln && !ln.startsWith('#')) return abs(ln.trim());
+    if (ln && !ln.startsWith('#')) return (signAll ? signAll(ln.trim()) : abs(ln.trim()));
     return ln;
   }).join('\n');
+  S.t.t3 = Date.now();                    // 清单改完
 
   return URL.createObjectURL(
     new Blob([outText], { type: 'application/vnd.apple.mpegurl' }));
+}
+
+/** 边播边签的加载器：只有真要拉的那一片才去要签名 */
+function makeSignLoader() {
+  const Hls = window.Hls;
+  const Base = Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader;
+  if (!Base) return undefined;
+  return class SignLoader extends Base {
+    load(context, config, callbacks) {
+      const raw = context.url || '';
+      const k = mediaKey(raw);
+      if (!k) return super.load(context, config, callbacks);
+      const now = Date.now() / 1000;
+      const hit = SIGN_CACHE.get(k);
+      // 缓存里有：必须把地址换成带签名的再请求。
+      // （这里以前直接放行，结果 hls.js 重试时会拿未签名地址 403 —— 视频就起不来）
+      if (hit && hit.url && (!hit.exp || hit.exp - now > 120)) {
+        context.url = hit.url;
+        return super.load(context, config, callbacks);
+      }
+      signKeys([k]).then(() => {
+        const h2 = SIGN_CACHE.get(k);
+        context.url = (h2 && h2.url) ? h2.url : raw;
+        super.load(context, config, callbacks);
+      }).catch(() => super.load(context, config, callbacks));
+    }
+  };
 }
 
 /* ---------------- 网盘下载按钮 ---------------- */
@@ -1155,15 +1246,38 @@ function playNextSource() {
   if (S.hlsSrc && src === S.hlsSrc && window.Hls) {
     destroyHls();
     try {
-      hlsInst = new window.Hls({ enableWorker: false, lowLatencyMode: false });
+      hlsInst = new window.Hls({
+        enableWorker: false,
+        lowLatencyMode: false,
+        loader: makeSignLoader(),        // 边播边签，别一次签几百个
+      });
       hlsInst.on(window.Hls.Events.ERROR, (ev, data) => {
         if (!data || !data.fatal) return;
         console.warn('[HLS] 播放出错：', data.type, data.details);
+        try { (window.__hlsErr = window.__hlsErr || []).push(data.type + '/' + data.details); } catch (e) {}
+        // 自愈：如果刚才用的是"边播边签"，先退回"全部先签"重来一次
+        if (S.t && S.t.canLazy && !S.retriedSignAll) {
+          S.retriedSignAll = true;
+          window.__FORCE_SIGNALL__ = true;
+          destroyHls();
+          loadVideo(cur());
+          return;
+        }
         destroyHls();
         playNextSource();          // 退回队列里的下一个（通常是 mp4）
       });
+      const mark = (k) => { S.t = S.t || {}; if (!S.t[k]) S.t[k] = Date.now(); };
+      const H = window.Hls;
+      hlsInst.on(H.Events.MANIFEST_PARSED, () => mark('t4'));
+      hlsInst.on(H.Events.FRAG_LOADED, () => mark('t5'));
+      const onFirstPlay = () => {
+        el.video.removeEventListener('playing', onFirstPlay);
+        reportStartTiming();
+      };
+      el.video.addEventListener('playing', onFirstPlay);
       hlsInst.loadSource(src);
       hlsInst.attachMedia(el.video);
+      mark('t3');
       el.video.playbackRate = +el.rate.value || 1;
       return;
     } catch (err) {

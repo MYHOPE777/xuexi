@@ -109,6 +109,28 @@ PROBE = r"""
         var tx = li.querySelector('.tx') || li;
         return tx.scrollWidth + '/' + tx.clientWidth;
       })(),
+      segReqs: (function () {
+        try {
+          return performance.getEntriesByType('resource')
+            .filter(function (e) { return /\.(m4s|m3u8|mp4)(\?|$)/.test(e.name); })
+            .slice(0, 5)
+            .map(function (e) {
+              return e.name.split('/').pop().slice(0, 24)
+                + (e.name.indexOf('q-sign') >= 0 ? '✔' : '✗')
+                + Math.round(e.duration) + 'ms';
+            }).join(' ; ');
+        } catch (e) { return ''; }
+      })(),
+      hlsErr: (function () {
+        try { return (window.__hlsErr || []).slice(-2).join(' | '); }
+        catch (e) { return ''; }
+      })(),
+      buffered: (function () {
+        var v = document.getElementById('video');
+        try {
+          return v && v.buffered.length ? Math.round(v.buffered.end(0)) : 0;
+        } catch (e) { return 0; }
+      })(),
       bodyHead: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 100),
       firstSrcMs: firstSrc,
       ms: Date.now() - t0
@@ -179,6 +201,29 @@ PROBE = r"""
           }) });
       }, 500);
     }, 1500);
+  }
+  // 模拟"点一下播放"，量到真正出声要多久（用户说的"几十秒"就是这段）
+  if (window.__TEST_PLAY__) {
+    setTimeout(function () {
+      var v = document.getElementById('video');
+      if (!v) return;
+      var t0 = Date.now(), done = false;
+      function post(ok, extra) {
+        if (done) return;
+        done = true;
+        fetch('/__probe', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(Object.assign({
+            state: 'play', ms: Date.now() - t0, ok: ok,
+          }, extra || {})) });
+      }
+      v.addEventListener('playing', function () { post(true); });
+      v.addEventListener('error', function () {
+        post(false, { err: v.error ? v.error.code : -1 });
+      });
+      setTimeout(function () { post(false, { why: 'timeout-12s' }); }, 12000);
+      try { v.play(); } catch (e) { post(false, { why: String(e).slice(0, 60) }); }
+    }, 2000);
   }
 })();
 </script>
@@ -252,6 +297,10 @@ def main():
                     help="页面列表出来后等多久再读数，默认 3000ms（音频课要调大）")
     ap.add_argument("--seed-fold", action="store_true",
                     help="强插\"视频折叠\"状态，验展开提示条好不好用")
+    ap.add_argument("--test-play", action="store_true",
+                    help="自动调用 play()，量从点击到出声的耗时")
+    ap.add_argument("--force-signall", action="store_true",
+                    help="强制走\"先签全部\"的老路（对照实验用）")
     args = ap.parse_args()
 
     src = os.path.join(HERE, "dist", args.course)
@@ -304,6 +353,10 @@ def main():
             inject += ('<script>try{localStorage.setItem('
                        + _json.dumps(f"cp.{cname}.foldv2", ensure_ascii=False)
                        + ',"1");window.__TEST_FOLD__=1;}catch(e){}</script>')
+    if args.test_play:
+        inject += '<script>window.__TEST_PLAY__=1;</script>'
+    if args.force_signall:
+        inject += '<script>window.__FORCE_SIGNALL__=1;</script>'
 
     idx = os.path.join(tmp, "index.html")
     html = open(idx, encoding="utf-8").read()
@@ -382,6 +435,9 @@ def main():
     fold = [c for c in CAPTURED if c.get("state") == "foldfix"]
     for f in fold[:1]:
         print("  折叠修复:", json.dumps(f, ensure_ascii=False))
+    pl = [c for c in CAPTURED if c.get("state") == "play"]
+    for p in pl[:1]:
+        print("  起播耗时:", json.dumps(p, ensure_ascii=False))
     return 0
 
 
