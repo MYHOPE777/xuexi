@@ -156,11 +156,15 @@ def link_hls(data, prefix):
     """
     from urllib.parse import quote, unquote
     pre = prefix.rstrip("/")
+    audio_only = bool(data.get("audioOnly"))
     n = 0
     for e in data.get("episodes", []):
         e.pop("hls", None)
-        b = _basename(e.get("videoWeb") or e.get("audio"))
-        if b and not data.get("audioOnly"):
+        # 视频课用 videoWeb，纯音频课用 audio（那时 audioWeb 已经被搬成 audio）
+        src = (e.get("audio") or e.get("videoWeb")) if audio_only \
+            else (e.get("videoWeb") or e.get("audio"))
+        b = _basename(src)
+        if b:
             stem = unquote(b).rsplit(".", 1)[0]
             e["hls"] = f"{pre}/{quote(stem)}/index.m3u8"
             n += 1

@@ -965,7 +965,20 @@ async function loadVideo(e) {
   // 手机上也能听，不用先把几百 MB 下载下来。
   if (e && e.audio) {
     S.audioMode = true;
-    S.srcQueue = [await mediaUrl(e.audio)];
+    // 音频也走 HLS：一段 m4a 右键就能存，切成片之后同样没得存
+    let hsrc = '';
+    if (e.hls) {
+      try {
+        hsrc = await hlsSource(e);
+      } catch (err) {
+        console.warn('[HLS] 音频用不了，退回 m4a：',
+          err && err.message ? err.message : err);
+      }
+    }
+    destroyHls();
+    S.hlsSrc = hsrc || '';
+    const plain = await mediaUrl(e.audio);
+    S.srcQueue = hsrc ? [hsrc, plain] : [plain];
     S.hadSource = true;
     document.getElementById('app').classList.add('audio-mode');
     const face = document.getElementById('audioFace');
@@ -1062,8 +1075,8 @@ async function hlsSource(ep) {
   if (!uniq.length) throw new Error('清单里没有分片');
 
   const keys = uniq.map(n => mediaKey(base + n)).filter(Boolean);
-  for (let i = 0; i < keys.length; i += 400) {
-    await signKeys(keys.slice(i, i + 400));
+  for (let i = 0; i < keys.length; i += 1500) {
+    await signKeys(keys.slice(i, i + 1500));
   }
 
   const abs = (n) => {

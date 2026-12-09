@@ -41,7 +41,13 @@ CHROME_CANDIDATES = [
 PROBE = r"""
 <script>
 (function () {
-  var t0 = Date.now(), sent = false;
+  var t0 = Date.now(), sent = false, firstSrc = 0;
+  // 记录"视频/音频源第一次就位"的时间：临时切片要签上千个分片，慢不慢全看这个数
+  var watch = setInterval(function () {
+    var v = document.getElementById('video');
+    if (v && v.getAttribute('src') && !firstSrc) firstSrc = Date.now() - t0;
+    if (firstSrc) clearInterval(watch);
+  }, 100);
   function report(state) {
     if (sent) return;
     sent = true;
@@ -104,6 +110,7 @@ PROBE = r"""
         return tx.scrollWidth + '/' + tx.clientWidth;
       })(),
       bodyHead: (document.body.innerText || '').replace(/\s+/g, ' ').slice(0, 100),
+      firstSrcMs: firstSrc,
       ms: Date.now() - t0
     };
     try {
@@ -114,8 +121,9 @@ PROBE = r"""
   var t = setInterval(function () {
     if (document.querySelectorAll('#epList li').length > 0) {
       clearInterval(t);
-      // 再等 3 秒：视频地址要等签名回来才赋值，早报会看到"没签名"
-      setTimeout(function () { report('ok'); }, 3000);
+      // 再等一会儿：视频地址要等签名回来才赋值，早报会看到"没签名"
+      // 音频课一集上千个分片，签名要几秒 —— 用 --settle 调大
+      setTimeout(function () { report('ok'); }, window.__SETTLE__ || 3000);
     } else if (Date.now() - t0 > 40000) {
       clearInterval(t); report('timeout');
     }
@@ -219,6 +227,8 @@ def main():
     ap.add_argument("--query", default="", help="给页面加的查询串，例如 ?diag=1")
     ap.add_argument("--hold", type=int, default=0,
                     help="拿到结果后再让浏览器多跑几秒（测 ?diag=1 自动上报时要给）")
+    ap.add_argument("--settle", type=int, default=3000,
+                    help="页面列表出来后等多久再读数，默认 3000ms（音频课要调大）")
     args = ap.parse_args()
 
     src = os.path.join(HERE, "dist", args.course)
@@ -257,6 +267,7 @@ def main():
     if pw:
         inject += ('<script>try{localStorage.setItem("cp.pw",'
                    + repr(pw).replace("'", '"') + ');}catch(e){}</script>')
+    inject += f'<script>window.__SETTLE__={int(args.settle)};</script>'
 
     idx = os.path.join(tmp, "index.html")
     html = open(idx, encoding="utf-8").read()

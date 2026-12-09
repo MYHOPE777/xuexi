@@ -45,6 +45,8 @@ def main():
     ap.add_argument("--dir", required=True)
     ap.add_argument("--only", default="", help="只传名字里含这段字符的集")
     ap.add_argument("--threads", type=int, default=8, help="并发数，默认 8")
+    ap.add_argument("--wipe", action="store_true",
+                    help="先删掉这个前缀下的旧对象（切片的切割参数变了才需要）")
     args = ap.parse_args()
 
     try:
@@ -71,6 +73,27 @@ def main():
 
     print()
     say(f"{len(eps)} 集 → {prefix}/", "▸")
+
+    if args.wipe:
+        old = []
+        marker = ""
+        while True:
+            r = client.list_objects(Bucket=bucket, Prefix=prefix + "/",
+                                    Marker=marker, MaxKeys=1000)
+            for o in (r.get("Contents") or []):
+                old.append(o["Key"])
+            if r.get("IsTruncated") == "true":
+                marker = r.get("NextMarker", "")
+            else:
+                break
+        say(f"先删掉旧对象 {len(old)} 个…", "▸")
+
+        def rm(k):
+            client.delete_object(Bucket=bucket, Key=k)
+
+        with ThreadPoolExecutor(max_workers=max(1, args.threads)) as ex:
+            list(ex.map(rm, old))
+        say("旧对象清空", "✓")
 
     total_files = total_bytes = ok = skip = fail = 0
     t_all = time.time()

@@ -166,6 +166,53 @@ def cmd_diag(args):
     print(f"  返回 {raw[:300].decode('utf-8', 'replace')}")
 
 
+def cmd_hls(args):
+    """看 HLS 切片传全了没有：每集都应该有 index.m3u8 + 若干分片。"""
+    sys.path.insert(0, HERE)
+    from cos_deploy import load_config
+    try:
+        from qcloud_cos import CosConfig, CosS3Client
+    except ImportError:
+        sys.exit("  缺少 cos-python-sdk-v5")
+    cfg = load_config(require_creds=True)
+    cl = CosS3Client(CosConfig(Region=cfg["region"], SecretId=cfg["secret_id"],
+                               SecretKey=cfg["secret_key"], Scheme="https"))
+    prefix = f"media/{args.course}-hls/"
+    eps = {}
+    marker = ""
+    total = 0
+    while True:
+        r = cl.list_objects(Bucket=cfg["bucket"], Prefix=prefix,
+                            Marker=marker, MaxKeys=1000)
+        for o in (r.get("Contents") or []):
+            total += 1
+            rest = o["Key"][len(prefix):]
+            ep = rest.split("/", 1)[0]
+            eps.setdefault(ep, {"seg": 0, "m3u8": 0})
+            if rest.endswith("index.m3u8"):
+                eps[ep]["m3u8"] += 1
+            elif rest.endswith(".m3u8"):
+                pass
+            else:
+                eps[ep]["seg"] += 1
+        if r.get("IsTruncated") == "true":
+            marker = r.get("NextMarker", "")
+        else:
+            break
+    ready = [e for e, v in eps.items() if v["m3u8"]]
+    print(f"  对象总数 {total}，目录 {len(eps)} 个，其中带 playlit 的 {len(ready)} 个")
+    missing = [e for e, v in eps.items() if not v["m3u8"]]
+    if missing:
+        print("  ✗ 没有 playlit 的：")
+        for e in missing[:10]:
+            print(f"     {e}")
+    small = [(e, v["seg"]) for e, v in eps.items() if v["m3u8"] and v["seg"] < 3]
+    if small:
+        print("  ! 分片特别少的（可能没传完）：")
+        for e, n in small[:10]:
+            print(f"     {e}  只有 {n} 片")
+
+
 def main():
     ap = argparse.ArgumentParser(description="网络检查")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -190,6 +237,10 @@ def main():
 
     p5 = sub.add_parser("diag")
     p5.set_defaults(fn=cmd_diag)
+
+    p6 = sub.add_parser("hls")
+    p6.add_argument("course")
+    p6.set_defaults(fn=cmd_hls)
 
     args = ap.parse_args()
     args.fn(args)

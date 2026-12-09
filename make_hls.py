@@ -81,9 +81,10 @@ def main():
     os.makedirs(out_root, exist_ok=True)
 
     files = [f for f in sorted(os.listdir(src_dir))
-             if f.lower().endswith(".mp4") and ".tmp." not in f]
+             if os.path.splitext(f)[1].lower() in (".mp4", ".m4a", ".mov", ".mkv")
+             and ".tmp." not in f]
     if not files:
-        sys.exit("  目录里没有 mp4")
+        sys.exit("  目录里没有 mp4 / m4a")
 
     jobs = []
     for f in files:

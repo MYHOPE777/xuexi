@@ -123,8 +123,9 @@ function signOne(cos, key) {
 }
 
 async function handleSign(cos, body) {
-  // HLS 一集有几百个分片，一次多签一些，省得来回好几趟
-  const keys = Array.isArray(body.keys) ? body.keys.slice(0, 600) : [];
+  // HLS 一集有几百上千个分片，一次多签一些，省得来回好几趟
+  // （音频课一集就 1400 多片，按 80 一片地签要跑十几趟，用户会等）
+  const keys = Array.isArray(body.keys) ? body.keys.slice(0, 2000) : [];
   const urls = {};
   for (const raw of keys) {
     const key = String(raw || '').replace(/^\/+/, '');
