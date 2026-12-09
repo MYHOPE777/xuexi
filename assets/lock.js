@@ -257,8 +257,13 @@
   /* ---------- 取一个 json，取不到就返回 null ---------- */
   async function tryJson(name) {
     try {
-      // 加时间戳：CDN 和浏览器缓存可能还留着旧的，问一次新的最稳
-      const r = await fetch(name + '?_=' + Date.now(), { cache: 'no-store' });
+      // 只有门口密码（几百字节）需要每次问新的。
+      // data.enc / data.json 有几 MB —— 必须让浏览器用缓存：
+      // COS 给的是 no-cache + ETag，带上 If-None-Match 会回 304，
+      // 这样就不用每次打开都重下 5 MB（手机上那是几十秒）。
+      const tiny = name === 'gate.json';
+      const url = tiny ? name + '?_=' + Date.now() : name;
+      const r = await fetch(url, { cache: tiny ? 'no-store' : 'default' });
       if (!r.ok) return null;
       const j = await r.json();
       return (j && typeof j === 'object' && !Array.isArray(j)) ? j : null;

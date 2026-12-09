@@ -6,7 +6,7 @@
    视频永远走网络，不缓存（太大）。
    ═══════════════════════════════════════════════ */
 
-const CACHE = 'course-shell-v5';   // 换版本号 = 旧缓存自动清掉
+const CACHE = 'course-shell-v6';   // 换版本号 = 旧缓存自动清掉
 
 const SHELL = [
   './',
@@ -53,7 +53,9 @@ self.addEventListener('fetch', e => {
   // 视频/音频不缓存，也不拦截（走浏览器的 Range 请求）
   // 注意 .m4a 也要在这里：它带 Range 时是 206 半截响应，
   // 被缓存下来下次就会当成完整文件用，声音会断。
-  if (/\.(mp4|m4v|m4a|webm|mov|mkv|avi|ts|mp3|aac)$/i.test(url.pathname)) return;
+  // .enc 也不拦：课程数据有几 MB，交给浏览器 HTTP 缓存（COS 会回 304），
+  // 这里用 no-store 硬拉的话，每次打开都要重下几 MB。
+  if (/\.(mp4|m4v|m4a|webm|mov|mkv|avi|ts|mp3|aac|enc)$/i.test(url.pathname)) return;
 
   // 只管自己域下的
   if (url.origin !== self.location.origin) return;

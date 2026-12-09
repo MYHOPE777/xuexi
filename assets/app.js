@@ -172,6 +172,7 @@ async function loadData() {
     }
   }
   if (!raw || !raw.episodes) throw new Error('课程数据为空');
+  PAGE_T.dataMs = Date.now() - PAGE_T.start;      // 数据到手（含解密）
 
   S.data = raw;
   S.demo = demo;
@@ -189,6 +190,9 @@ async function loadData() {
   renderSidebar();
   const last = +LS.get(K('last'), 0);
   select(Math.min(Math.max(0, last), raw.episodes.length - 1));
+
+  PAGE_T.firstEpMs = Date.now() - PAGE_T.start;   // 首屏第一集就绪
+  try { reportPageTiming(); } catch (e) {}
 }
 
 function updateCourseSub() {
@@ -953,6 +957,34 @@ async function mediaUrl(raw) {
     }
   });
 })();
+
+/* ---------------- 页面级计时 ----------------
+   切一门课要等几十秒，问题可能出在"取课程数据"这一步（几 MB），
+   而不是切集。这里把整条链路都记下来，超过 4 秒就上报。 */
+const PAGE_T = { start: Date.now() };
+
+function reportPageTiming() {
+  const first = PAGE_T.firstEpMs || 0;
+  if (first < 4000) return;
+  let nav = null, res = null;
+  try {
+    nav = (performance.getEntriesByType('navigation') || [])[0] || null;
+    res = (performance.getEntriesByType('resource') || [])
+      .filter(e => /data\.(enc|json)/.test(e.name))[0] || null;
+  } catch (e) {}
+  sendDiag('page-timing', {
+    firstEpMs: first,
+    dataMs: PAGE_T.dataMs || -1,
+    dataKB: res ? Math.round((res.decodedBodySize || 0) / 1024) : -1,
+    dataTransferKB: res ? Math.round((res.transferSize || 0) / 1024) : -1,  // 0 = 命中缓存
+    dataDur: res ? Math.round(res.duration) : -1,
+    ttfbMs: nav ? Math.round(nav.responseStart) : -1,
+    htmlMs: nav ? Math.round(nav.responseEnd) : -1,
+    dclMs: nav ? Math.round(nav.domContentLoadedEventEnd) : -1,
+    nav: (navigator.connection && navigator.connection.effectiveType) || '',
+    viewport: window.innerWidth + 'x' + window.innerHeight,
+  });
+}
 
 /* ---------------- 起播耗时上报 ----------------
    "切一集要等几十秒才出画面"这种问题，光看代码猜不出来。
